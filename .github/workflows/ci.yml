@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-test-run:
+    name: make run (build + ctest + valuation + 100k benchmark)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain versions
+        run: g++ --version && cmake --version && nproc
+      - name: make run
+        run: make run
+      - uses: actions/upload-artifact@v4
+        with:
+          name: valuations
+          path: output/
+
+  docker:
+    name: docker build + docker run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: docker build (runs the ctest gate inside the image build)
+        run: docker build -t yubi-bond-engine .
+      - name: docker run (one-command pipeline)
+        run: docker run --rm yubi-bond-engine

@@ -1,5 +1,7 @@
 # Yubi Engineering Campus Challenge — Problem 1: High-Precision Bond Pricing Engine
 
+[![CI](https://github.com/itishacodes/yubi-challenge-1/actions/workflows/ci.yml/badge.svg)](https://github.com/itishacodes/yubi-challenge-1/actions/workflows/ci.yml)
+
 | | |
 |---|---|
 | **Candidate** | Itisha Maheshwari |
@@ -35,6 +37,8 @@ The `docker build` itself also runs the full test gate (stage `verify`), so a br
 | `make run` | build → test → valuation table + JSON/CSV export → invariant check → benchmark |
 | `make bench` | benchmark only (`BENCH_N=100000 THREADS=0` overridable) |
 | `make clean` | remove `build/` and `output/` |
+
+CI (`.github/workflows/ci.yml`) runs `make run` and `docker build && docker run` on x86-64 for every push.
 
 CLI: `build/bond_engine --bonds F --curves F --out-dir D --threads N --bench N [--bench-scaling] [--no-verify] [--no-table]`
 (`--threads 0` = auto: `min(hardware_concurrency, cgroup CPU quota)`).
@@ -85,7 +89,7 @@ CLI: `build/bond_engine --bonds F --curves F --out-dir D --threads N --bench N [
 ```
 
 Execution flow per bond: parse → `build_schedule` → locate current period → exact accrued interest →
-future cash-flow ladder with exponents `t_i` → model yield = interpolated curve(tenor) + spread
+future cash-flow ladder with exponents `t_i` (actual-day period fractions) and holiday-adjusted payment dates → model yield = interpolated curve(tenor) + spread
 (or market clean price if supplied) → Decimal128 dirty price → YTM solve → risk → demand analytics.
 
 ## Supported conventions
@@ -94,7 +98,8 @@ future cash-flow ladder with exponents `t_i` → model yield = interpolated curv
 |---|---|
 | Frequency | `ZERO`, `ANNUAL`, `SEMIANNUAL`, `QUARTERLY`, `MONTHLY` |
 | Day count | `30_360_US` (SIA bond basis + end-of-Feb rules), `30_360_EU`, `ACT_360`, `ACT_365F`, `ACT_ACT_ICMA` |
-| Roll | `UNADJUSTED`, `FOLLOWING`, `MODIFIED_FOLLOWING` (weekend calendar; accrual dates unadjusted) |
+| Roll | `UNADJUSTED`, `FOLLOWING`, `MODIFIED_FOLLOWING` (payment dates; accrual dates unadjusted) |
+| Holiday calendar | `WEEKEND`, `US` (SIFMA/NYSE rules + observance), `EU` (TARGET2), `IN` (RBI/NSE fixed national holidays) — rule-generated for any year incl. Easter computus |
 | Stubs | `SHORT_FRONT` (default), `LONG_FRONT`, `SHORT_BACK`, `LONG_BACK`; EOM schedules auto-detected |
 | Pricing input | yield curve + spread (bps) **or** market clean price |
 | Demand model | `ISO` (iso-elastic, η) or `SEMI` (semi-elastic in yield, β) |
@@ -106,7 +111,7 @@ future cash-flow ladder with exponents `t_i` → model yield = interpolated curv
 | 1 | Dirty = Clean + Accrued, every convention and settlement day | ≤ 1e-11 (exact by construction) |
 | 2 | Par bond: coupon = YTM on a coupon date ⇒ Clean = 100, AI = 0 | ≤ 1e-9 (Σ of per-flow 1e-12 roundings), AI exactly 0 |
 | 3 | Strict monotonicity y₂ > y₁ ⇒ P(y₂) < P(y₁) | extended and Decimal128 prices |
-| 4 | YTM round-trip, y ∈ [−5%, +50%] | ≤ 1e-10 (worst observed 2.7e-29) |
+| 4 | YTM round-trip, y ∈ [−5%, +50%] | ≤ 1e-10 (worst observed 2.4e-29) |
 | 5 | Demand law ε_d ≤ 0, analytic = finite difference | ≤ 1e-6 (relative for \|ε\| > 1) |
 | 6 | Bitwise determinism, 1 vs N vs 3 threads, 10,000 bonds | identical FNV-1a fingerprints |
 | 7 | Adversarial 10,000 bonds (leap days, all stubs, 0–40% coupons, 1 day–50 y, ZERO) | 0 NaN/Inf/overflow |
@@ -115,22 +120,22 @@ future cash-flow ladder with exponents `t_i` → model yield = interpolated curv
 
 ```text
 BOND             DAYCOUNT     FREQ        SRC        CLEAN        DIRTY    ACCRUED       YTM%   MODDUR    CONVEX      DV01(pos)     ELAST  dQ+10bp%  IT
-GSEC-2034        30_360_US    SEMIANNUAL  CRV   100.685705   102.026816   1.341111   6.992243   6.3972    52.032         652.68   -2.8138    1.8163   4
+GSEC-2034        30_360_US    SEMIANNUAL  CRV   100.683150   102.024261   1.341111   6.992243   6.3975    52.037         652.70   -2.8136    1.8163   4
 UST-30Y          ACT_ACT_ICMA SEMIANNUAL  MKT    98.750000    99.163043   0.413043   4.829162  15.7284   362.113           1.56   -1.5000    2.3785   5
 BUND-1Y-NEGY     ACT_ACT_ICMA ANNUAL      CRV   100.522075   100.522075   0.000000  -0.522218   0.9997     2.004           0.10  -20.0052    2.0201   4
-DISTRESS-2028    ACT_365F     SEMIANNUAL  MKT    62.500000    64.078082   1.578082  41.171009   1.8173     4.675         116.45   -4.5000    0.8208   ...
+DISTRESS-2028    ACT_365F     SEMIANNUAL  MKT    62.500000    64.078082   1.578082  41.171009   1.8173     4.675         116.45   -4.5000    0.8208   7
 
 [verify] ... OVERALL : PASS
 [bench] 100000 synthetic bonds
   threads     wall(s)    p50(us)    p95(us)    p99(us)    max(us)      bonds/sec  errors
-  1            14.521     111.82     328.29     772.11    6376.39           6887       0
+  1            15.562     113.16     333.64     789.42  419231.72           6426       0
 ```
 
 Benchmark environment: AArch64 Neoverse-N3 container, **cgroup quota = 1 vCPU** (16 visible cores),
 GCC 12.2, `-O3`. On AArch64 `long double` is software IEEE binary128, which dominates latency;
 on x86-64 (80-bit x87 `long double`) and multi-core hosts expect substantially lower latency and
-near-linear thread scaling. Full pipeline (`make clean && make run`) measured at ≈45 s wall on this
-1-vCPU box (compile ≈13.5 s, tests ≈16.7 s, valuation + verify + benchmark ≈14.7 s) — well under the 3-minute limit.
+near-linear thread scaling. Full pipeline (`make clean && make run`) measured at ≈46 s wall on this
+1-vCPU box (compile ≈13 s, tests ≈17 s, valuation + verify + benchmark ≈16 s) — well under the 3-minute limit.
 
 ## Outputs
 
@@ -143,6 +148,8 @@ near-linear thread scaling. Full pipeline (`make clean && make run`) measured at
 ```text
 src/      fixed_point.hpp · date.* · day_count.* · schedule.* · pricer.* · engine.* · main.cpp
 tests/    test_framework.hpp · test_fixed_point · test_day_count · test_pricer · test_adversarial
+docs/     DEFENSE_CHEATSHEET.md (one-page math / invariants / bug log)
+.github/  workflows/ci.yml (make run + docker build/run on every push)
 data/     sample_bonds.csv (50 bonds) · yield_curves.csv (GSEC_INR, AAA_CORP_INR, UST_USD, BUND_EUR)
 ```
 

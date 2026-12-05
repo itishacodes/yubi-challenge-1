@@ -3,7 +3,8 @@
 // * Front stubs (SHORT_FRONT / LONG_FRONT) roll backward from maturity (market default).
 // * Back stubs  (SHORT_BACK  / LONG_BACK)  roll forward from the issue date.
 // * ZERO frequency yields a single accrual period with annual quasi-periods for discounting.
-// Accrual dates are unadjusted (street convention); payment dates follow the roll rule.
+// Accrual dates are unadjusted (street convention); payment dates follow the roll rule
+// on the bond's holiday calendar.
 #pragma once
 
 #include <cstdint>
@@ -47,15 +48,16 @@ struct Schedule {
   }
 };
 
-Schedule build_schedule(Date issue, Date maturity, Frequency freq, StubType stub, Roll roll, DayCount dc);
+Schedule build_schedule(Date issue, Date maturity, Frequency freq, StubType stub, Roll roll, DayCount dc,
+                        Calendar cal = Calendar::Weekend);
 
 // Visits every notional (quasi) coupon period overlapping [a, b) inside `p` and calls
-// fn(overlap_days, quasi_period_days) using the schedule's day-count numerator.
+// fn(overlap_days, quasi_period_days) using the day-count numerator of `dc`.
 template <class Fn>
-void for_each_quasi_segment(const Schedule& s, const Period& p, Date a, Date b, Fn&& fn) {
+void for_each_quasi_segment(const Schedule& s, const Period& p, Date a, Date b, DayCount dc, Fn&& fn) {
   if (!(a < b)) return;
   if (p.regular) {
-    fn(day_count_days(s.day_count, a, b), day_count_days(s.day_count, p.start, p.end));
+    fn(day_count_days(dc, a, b), day_count_days(dc, p.start, p.end));
     return;
   }
   constexpr int kMaxSegments = 4096;
@@ -63,7 +65,7 @@ void for_each_quasi_segment(const Schedule& s, const Period& p, Date a, Date b, 
     const Date lo = s.backward ? s.quasi_date(k + 1) : s.quasi_date(k);
     const Date hi = s.backward ? s.quasi_date(k) : s.quasi_date(k + 1);
     const Date x = max(a, lo), y = min(b, hi);
-    if (x < y) fn(day_count_days(s.day_count, x, y), day_count_days(s.day_count, lo, hi));
+    if (x < y) fn(day_count_days(dc, x, y), day_count_days(dc, lo, hi));
     if (s.backward ? (lo <= a) : (hi >= b)) break;
   }
 }

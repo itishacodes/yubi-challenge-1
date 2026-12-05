@@ -73,15 +73,18 @@ Decimal128 accrual_amount(const Schedule& s, const Period& p, Date from, Date to
   }
   Decimal128 acc{};
   const int64_t f = s.periods_per_year;
-  for_each_quasi_segment(s, p, from, to, [&](int64_t overlap, int64_t quasi) {
+  for_each_quasi_segment(s, p, from, to, s.day_count, [&](int64_t overlap, int64_t quasi) {
     acc += notional_rate.mul_div(overlap, f * (quasi > 0 ? quasi : 1));
   });
   return acc;
 }
 
 long double period_fraction(const Schedule& s, const Period& p, Date from, Date to) {
+  // Discount exponents always use actual elapsed days (ICMA yield convention): a 30/360
+  // numerator can be zero over a real calendar day (e.g. Mar 30 -> Mar 31 under 30E/360),
+  // which would make the price yield-insensitive and the YTM undefined.
   long double frac = 0.0L;
-  for_each_quasi_segment(s, p, from, to, [&](int64_t overlap, int64_t quasi) {
+  for_each_quasi_segment(s, p, from, to, DayCount::ActActICMA, [&](int64_t overlap, int64_t quasi) {
     frac += static_cast<long double>(overlap) / static_cast<long double>(quasi > 0 ? quasi : 1);
   });
   return frac;

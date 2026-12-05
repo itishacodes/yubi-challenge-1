@@ -170,6 +170,7 @@ std::vector<BondRecord> load_bonds_csv(const std::string& path) {
       s.day_count = parse_day_count(t.get(r, "day_count"));
       s.roll = t.get(r, "roll").empty() ? Roll::Unadjusted : parse_roll(t.get(r, "roll"));
       s.stub = parse_stub(t.get(r, "stub"));
+      s.calendar = parse_calendar(t.get(r, "calendar"));
       s.issue = Date::parse(t.get(r, "issue_date"));
       s.maturity = Date::parse(t.get(r, "maturity_date"));
       s.settlement = Date::parse(t.get(r, "settlement_date"));
@@ -248,6 +249,7 @@ ValuationResult value_bond(const BondRecord& bond, const CurveSet& curves) {
     r.drev_m10 = checked(dm.shocks[1].revenue_change, "drev");
     r.drev_p10 = checked(dm.shocks[2].revenue_change, "drev");
     r.drev_p50 = checked(dm.shocks[3].revenue_change, "drev");
+    r.next_pay_date = ctx.flows.front().pay_date.to_string();
     r.solver_iterations = sol.iterations;
     r.cashflows = static_cast<int>(ctx.flows.size());
     r.ok = true;
@@ -321,6 +323,7 @@ std::vector<BondRecord> generate_bonds(size_t n, uint64_t seed, bool adversarial
     }
     s.day_count = static_cast<DayCount>(rng.range(0, 4));
     s.roll = static_cast<Roll>(rng.range(0, 2));
+    s.calendar = static_cast<Calendar>(rng.range(0, 3));
     s.stub = adversarial ? static_cast<StubType>(rng.range(0, 3))
                          : (rng.unit() < 0.7 ? StubType::ShortFront : static_cast<StubType>(rng.range(1, 3)));
 
@@ -466,7 +469,7 @@ void write_json(const std::string& path, const std::vector<ValuationResult>& res
           << "}, {\"bps\": -10, \"dq\": " << r.dq_m10.to_string(10) << ", \"drevenue\": " << r.drev_m10.to_string(4)
           << "}, {\"bps\": 10, \"dq\": " << r.dq_p10.to_string(10) << ", \"drevenue\": " << r.drev_p10.to_string(4)
           << "}, {\"bps\": 50, \"dq\": " << r.dq_p50.to_string(10) << ", \"drevenue\": " << r.drev_p50.to_string(4)
-          << "}]}, \"solver_iterations\": " << r.solver_iterations << ", \"cashflows\": " << r.cashflows << "}";
+          << "}]}, \"next_payment_date\": \"" << r.next_pay_date << "\", \"solver_iterations\": " << r.solver_iterations << ", \"cashflows\": " << r.cashflows << "}";
     }
     out << (i + 1 < results.size() ? ",\n" : "\n");
   }

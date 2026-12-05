@@ -201,4 +201,48 @@ TEST(settlement_on_coupon_date_has_zero_accrued) {
   }
 }
 
+TEST(easter_computus) {
+  CHECK(easter_sunday(2024) == d("2024-03-31"));
+  CHECK(easter_sunday(2025) == d("2025-04-20"));
+  CHECK(easter_sunday(2019) == d("2019-04-21"));
+  CHECK(easter_sunday(2038) == d("2038-04-25"));  // latest possible date
+  CHECK(easter_sunday(2285) == d("2285-03-22"));  // earliest possible date
+}
+
+TEST(us_holiday_calendar_rules) {
+  for (const char* h : {"2024-01-01", "2024-01-15", "2024-02-19", "2024-03-29", "2024-05-27", "2024-06-19",
+                        "2024-07-04", "2024-09-02", "2024-10-14", "2024-11-11", "2024-11-28", "2024-12-25",
+                        "2021-12-24", "2022-01-17", "2023-01-02", "2026-07-03"}) {
+    CHECK_MSG(is_holiday(d(h), Calendar::US), h);
+  }
+  CHECK(!is_holiday(d("2021-06-18"), Calendar::US));  // Juneteenth only from 2022
+  CHECK(!is_holiday(d("2021-12-31"), Calendar::US));  // Saturday New Year not observed on Dec 31
+  CHECK(!is_holiday(d("2024-07-04"), Calendar::Weekend));
+  CHECK(adjust(d("2024-07-04"), Roll::Following, Calendar::US) == d("2024-07-05"));
+  CHECK(adjust(d("2024-11-28"), Roll::Following, Calendar::US) == d("2024-11-29"));
+}
+
+TEST(target2_and_india_calendars) {
+  for (const char* h : {"2024-01-01", "2024-03-29", "2024-04-01", "2024-05-01", "2024-12-25", "2024-12-26"})
+    CHECK_MSG(is_holiday(d(h), Calendar::EU), h);
+  for (const char* h : {"2024-01-26", "2024-03-29", "2024-05-01", "2024-08-15", "2024-10-02", "2024-12-25"})
+    CHECK_MSG(is_holiday(d(h), Calendar::IN), h);
+  CHECK(!is_holiday(d("2024-08-15"), Calendar::EU));
+  // Good Friday 2024-03-29 + Easter Monday: Following lands in April, ModifiedFollowing rolls back to Thu.
+  CHECK(adjust(d("2024-03-29"), Roll::Following, Calendar::EU) == d("2024-04-02"));
+  CHECK(adjust(d("2024-03-29"), Roll::ModifiedFollowing, Calendar::EU) == d("2024-03-28"));
+  CHECK(adjust(d("2024-08-15"), Roll::Following, Calendar::IN) == d("2024-08-16"));
+  CHECK(parse_calendar("TARGET") == Calendar::EU);
+  CHECK_THROWS(parse_calendar("MARS"));
+}
+
+TEST(schedule_payment_dates_skip_holidays) {
+  const Schedule s = build_schedule(d("2020-07-04"), d("2030-07-04"), Frequency::Annual, StubType::ShortFront,
+                                    Roll::Following, DayCount::Thirty360US, Calendar::US);
+  for (const Period& p : s.periods) {
+    CHECK(is_business_day(p.pay, Calendar::US));
+    CHECK(p.end.month() == 7 && p.end.day() == 4);  // accrual dates stay unadjusted
+  }
+}
+
 TF_MAIN("day_count")

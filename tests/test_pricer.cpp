@@ -180,4 +180,15 @@ TEST(invalid_term_sheets_are_rejected) {
   CHECK_THROWS(prepare(bond("2020-01-01", "2030-01-01", "2024-01-01", "-0.01", Frequency::Annual, DayCount::Act360)));
 }
 
+TEST(regression_30e360_zero_day_final_period_is_still_yield_sensitive) {
+  // Mar 30 -> Mar 31 is 0 days under 30E/360 but one real day: the discount exponent must be > 0.
+  const PricingContext ctx = prepare(bond("2023-05-08", "2029-03-31", "2029-03-30", "0.189", Frequency::Monthly, DayCount::Thirty360EU));
+  REQUIRE(ctx.flows.size() == 1);
+  CHECK(ctx.flows[0].t > 0.0L);
+  CHECK(ctx.accrued == D("18.9").mul_div(32, 360));  // accrual still 30E/360: Feb 28 -> Mar 30 = 32 days
+  const YtmResult r = solve_ytm(ctx, price_derivs(ctx, 0.4655L).price, 0.05L);
+  CHECK(r.converged);
+  CHECK_NEAR(r.yield, 0.4655L, 1e-10L);
+}
+
 TF_MAIN("pricer")

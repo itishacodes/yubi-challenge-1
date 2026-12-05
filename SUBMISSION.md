@@ -3,7 +3,7 @@
 **Candidate Name:** Itisha Maheshwari
 **Institution & Roll Identifier:** VIT Bhopal University | 23BCE10851
 **GitHub Repository Link:** https://github.com/itishacodes/yubi-challenge-1
-**Target Commit Hash:** `<REPLACE_WITH_FINAL_COMMIT_SHA>` (update to `git rev-parse HEAD` before final push)
+**Target Commit Hash:** `<REPLACE_WITH_FINAL_COMMIT_SHA>`
 
 ## 1. Problem Definition
 
@@ -17,7 +17,7 @@ Value bonds exactly: generate schedules from term sheets, accrue interest under 
 4. A table prints; `output/valuations.json|csv` feed downstream systems.
 5. Invariants are re-verified; a 100k-bond benchmark reports p50/p95/p99.
 
-Trade-offs: integer fixed-point over `double` (exactness over speed); prices per 100 face (bounded magnitudes); weekend-only calendar (holidays are data).
+Trade-offs: integer fixed-point over `double` (exactness over speed); prices per 100 face (bounded magnitudes); rule-generated US/TARGET2/India holiday calendars (lunar festivals need exchange lists).
 
 ## 3. User Interface Design
 
@@ -35,7 +35,7 @@ CLI table: bond, convention, source (CRV/MKT), clean, dirty, accrued, YTM%, modi
 
 ## 5. Invariants, Concurrency & Edge Conditions
 
-Proven by ctest and re-checked at runtime: (1) `|Dirty − (Clean+AI)| ≤ 1e-11`; (2) par bond ⇒ Clean = 100 (≤1e-9), AI = 0; (3) strict price-yield monotonicity; (4) YTM round-trip ≤1e-10 over −5% to +50% (worst 2.7e-29); (5) `ε_d ≤ 0`, analytic matches finite difference ≤1e-6; (6) identical FNV-1a fingerprints across 1, N and 3 threads; (7) 10,000 adversarial bonds with no NaN, Inf or overflow. Coverage: 1,782 leap-day bonds, 2,014 zero-coupons, 1,173 maturities ≤30 days, 761 ≥45 years, negative yields, 40% coupons, ~2,500 of each stub type.
+Proven by ctest and re-checked at runtime: (1) `|Dirty − (Clean+AI)| ≤ 1e-11`; (2) par bond ⇒ Clean = 100 (≤1e-9), AI = 0; (3) strict price-yield monotonicity; (4) YTM round-trip ≤1e-10 over −5% to +50% (worst 2.4e-29); (5) `ε_d ≤ 0`, analytic matches finite difference ≤1e-6; (6) identical FNV-1a fingerprints across 1, N and 3 threads; (7) 10,000 adversarial bonds with no NaN, Inf or overflow. Coverage: 1,833 leap-day bonds, 1,982 zero-coupons, 1,229 maturities ≤30 days, 740 ≥45 years, negative yields, 40% coupons, ~2,500 of each stub type.
 
 ## 6. Empirical Benchmarks & Performance Metrics
 
@@ -43,9 +43,9 @@ Environment: AArch64 Neoverse-N3 container, cgroup quota 1 vCPU, GCC 12.2, `-O3`
 
 | Threads | p50 | p95 | p99 | Throughput |
 |---|---|---|---|---|
-| 1 | 111.8 µs | 328.3 µs | 772.1 µs | 6,887 bonds/s |
+| 1 | 113.2 µs | 333.6 µs | 789.4 µs | 6,426 bonds/s |
 
-50-bond sample book: 4 ms. Full `make clean && make run`: about 45 s, well under the 3-minute limit. Multi-core scaling was not measurable on a 1-vCPU quota.
+50-bond sample book: 4 ms. Full `make clean && make run`: about 46 s, well under the 3-minute limit. Multi-core scaling was not measurable on a 1-vCPU quota.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 
@@ -55,6 +55,7 @@ Decimal128 costs integer division but removes drift; binary128 transcendentals d
 
 Tools: Emergent E1 (Claude-based coding agent) for scaffolding, tests and docs; I reviewed every formula.
 
-- **Solver stall flaw:** the generated hybrid counted Newton steps toward the "bracket didn't halve" stall counter. Newton moves one bracket end, so three good steps disabled Newton and forced bisection: 40-54 iterations. Fix: count stalls only after interpolation steps. Now 3-6 iterations.
-- **Wrong platform assumption:** the AI proposed x87 `f2xm1/fyl2xp1` assembly to speed up `expl`. The build failed with "impossible constraint" because the host is AArch64, where `long double` is binary128. Fix: portable `std::` calls plus discount-factor recurrence.
-- **Overflow:** iso-elastic demand anchored at curve price overflowed Decimal128 (`(P/P0)^-5`, 1e9 face). Fix: anchor P0 at fair value; adversarial suite now clean.
+- **Solver stall flaw:** the generated hybrid counted Newton steps toward the "bracket didn't halve" stall counter. Newton moves one bracket end, so good steps disabled Newton, forcing 40-54 bisection iterations. Fix: count stalls only after interpolation steps. Now 3-6 iterations.
+- **Wrong platform assumption:** the AI proposed x87 `f2xm1/fyl2xp1` assembly to speed up `expl`. It failed to compile ("impossible constraint"): the host is AArch64. Fix: portable `std::` calls plus discount-factor recurrence.
+- **Overflow:** iso-elastic demand anchored at curve price overflowed Decimal128. Fix: anchor P0 at fair value.
+- **Zero-day exponent:** discounting with 30E/360 days made Mar 30→31 zero time, so YTM was undefined. Fix: actual-day exponents, regression test added.

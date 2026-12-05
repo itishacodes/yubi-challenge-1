@@ -29,6 +29,7 @@ struct BondSpec {
   DayCount day_count = DayCount::Thirty360US;
   Roll roll = Roll::Unadjusted;
   StubType stub = StubType::ShortFront;
+  Calendar calendar = Calendar::Weekend;  // holiday calendar for payment-date rolls
 };
 
 struct CashFlow {

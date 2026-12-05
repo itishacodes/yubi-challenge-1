@@ -20,7 +20,8 @@ PricingContext prepare(const BondSpec& spec) {
   if (spec.coupon_rate < Decimal128{}) throw std::invalid_argument("negative coupon rate");
 
   PricingContext ctx;
-  ctx.schedule = build_schedule(spec.issue, spec.maturity, spec.frequency, spec.stub, spec.roll, spec.day_count);
+  ctx.schedule = build_schedule(spec.issue, spec.maturity, spec.frequency, spec.stub, spec.roll, spec.day_count,
+                                spec.calendar);
   ctx.comp_freq = ctx.schedule.periods_per_year;
   ctx.settlement = spec.settlement;
   const auto& periods = ctx.schedule.periods;

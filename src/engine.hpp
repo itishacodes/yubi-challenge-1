@@ -50,6 +50,7 @@ struct ValuationResult {
   Decimal128 demand_qty, revenue;
   Decimal128 dq_m50, dq_m10, dq_p10, dq_p50;          // fractional demand shift
   Decimal128 drev_m50, drev_m10, drev_p10, drev_p50;  // revenue impact (currency)
+  std::string next_pay_date;  // business-day adjusted on the bond's calendar
   int solver_iterations = 0;
   int cashflows = 0;
   long double roundtrip_error = 0;  // |ytm - input_yield| when priced from the curve

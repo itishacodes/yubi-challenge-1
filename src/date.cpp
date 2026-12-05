@@ -106,16 +106,108 @@ Date add_months(Date d, int months, bool eom) noexcept {
   return Date(days_from_civil(ny, nm, nd));
 }
 
-bool is_business_day(Date d) noexcept { return d.weekday() < 5; }
+Date easter_sunday(int y) {
+  const int a = y % 19, b = y / 100, c = y % 100, d = b / 4, e = b % 4, f = (b + 8) / 25, g = (b - f + 1) / 3;
+  const int h = (19 * a + b - d - g + 15) % 30, i = c / 4, k = c % 4;
+  const int l = (32 + 2 * e + 2 * i - h - k) % 7, m = (a + 11 * h + 22 * l) / 451;
+  const int n = h + l - 7 * m + 114;
+  return Date::from_ymd(y, n / 31, n % 31 + 1);
+}
 
-Date adjust(Date d, Roll roll) noexcept {
-  if (roll == Roll::Unadjusted || is_business_day(d)) return d;
+namespace {
+
+// n-th (1-based) given weekday (0 = Mon) of a month; n = -1 means the last one.
+Date nth_weekday(int y, int m, int weekday, int n) {
+  if (n < 0) {
+    Date last = Date::from_ymd(y, m, days_in_month(y, m));
+    return last.add_days(-((last.weekday() - weekday + 7) % 7));
+  }
+  const Date first = Date::from_ymd(y, m, 1);
+  return first.add_days((weekday - first.weekday() + 7) % 7 + 7 * (n - 1));
+}
+
+// US observance: Saturday -> preceding Friday, Sunday -> following Monday.
+Date observed(Date d) {
+  if (d.weekday() == 5) return d.add_days(-1);
+  if (d.weekday() == 6) return d.add_days(1);
+  return d;
+}
+
+bool is_us_holiday(Date d, int y, int m) {
+  const Date good_friday = easter_sunday(y).add_days(-2);
+  if (d == good_friday) return true;
+  // New Year: Sunday -> Monday; a Saturday New Year is not observed on Dec 31 (NYSE rule).
+  const Date ny = Date::from_ymd(y, 1, 1);
+  if (d == ny || (ny.weekday() == 6 && d == ny.add_days(1))) return true;
+  switch (m) {
+    case 1: return d == nth_weekday(y, 1, 0, 3);                       // MLK Day
+    case 2: return d == nth_weekday(y, 2, 0, 3);                       // Presidents Day
+    case 5: return d == nth_weekday(y, 5, 0, -1);                      // Memorial Day
+    case 6: return y >= 2022 && d == observed(Date::from_ymd(y, 6, 19));  // Juneteenth
+    case 7: return d == observed(Date::from_ymd(y, 7, 4));             // Independence Day
+    case 9: return d == nth_weekday(y, 9, 0, 1);                       // Labor Day
+    case 10: return d == nth_weekday(y, 10, 0, 2);                     // Columbus Day
+    case 11: return d == observed(Date::from_ymd(y, 11, 11)) ||        // Veterans Day
+                    d == nth_weekday(y, 11, 3, 4);                     // Thanksgiving
+    case 12: return d == observed(Date::from_ymd(y, 12, 25));          // Christmas
+    default: return false;
+  }
+}
+
+bool is_eu_holiday(Date d, int y, int m, int dd) {
+  const Date easter = easter_sunday(y);
+  if (d == easter.add_days(-2) || d == easter.add_days(1)) return true;  // Good Friday, Easter Monday
+  return (m == 1 && dd == 1) || (m == 5 && dd == 1) || (m == 12 && (dd == 25 || dd == 26));
+}
+
+bool is_in_holiday(Date d, int y, int m, int dd) {
+  if (d == easter_sunday(y).add_days(-2)) return true;  // Good Friday
+  return (m == 1 && dd == 26) || (m == 5 && dd == 1) || (m == 8 && dd == 15) || (m == 10 && dd == 2) ||
+         (m == 12 && dd == 25);
+}
+
+}  // namespace
+
+bool is_holiday(Date d, Calendar cal) {
+  if (cal == Calendar::Weekend) return false;
+  int y, m, dd;
+  d.ymd(y, m, dd);
+  switch (cal) {
+    case Calendar::US: return is_us_holiday(d, y, m);
+    case Calendar::EU: return is_eu_holiday(d, y, m, dd);
+    case Calendar::IN: return is_in_holiday(d, y, m, dd);
+    default: return false;
+  }
+}
+
+bool is_business_day(Date d, Calendar cal) { return d.weekday() < 5 && !is_holiday(d, cal); }
+
+Date adjust(Date d, Roll roll, Calendar cal) {
+  if (roll == Roll::Unadjusted || is_business_day(d, cal)) return d;
   Date f = d;
-  while (!is_business_day(f)) f = f.add_days(1);
+  while (!is_business_day(f, cal)) f = f.add_days(1);
   if (roll == Roll::Following || f.month() == d.month()) return f;
   Date p = d;  // ModifiedFollowing crossed a month boundary -> roll backwards instead
-  while (!is_business_day(p)) p = p.add_days(-1);
+  while (!is_business_day(p, cal)) p = p.add_days(-1);
   return p;
+}
+
+Calendar parse_calendar(std::string_view s) {
+  if (s.empty() || s == "WEEKEND" || s == "NONE") return Calendar::Weekend;
+  if (s == "US" || s == "USD") return Calendar::US;
+  if (s == "EU" || s == "TARGET" || s == "EUR") return Calendar::EU;
+  if (s == "IN" || s == "INR" || s == "INDIA") return Calendar::IN;
+  throw std::invalid_argument("unknown calendar '" + std::string(s) + "'");
+}
+
+const char* to_string(Calendar c) noexcept {
+  switch (c) {
+    case Calendar::Weekend: return "WEEKEND";
+    case Calendar::US: return "US";
+    case Calendar::EU: return "EU";
+    case Calendar::IN: return "IN";
+  }
+  return "?";
 }
 
 Roll parse_roll(std::string_view s) {

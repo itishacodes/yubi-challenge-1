@@ -38,7 +38,7 @@ struct Period;
 Decimal128 accrual_amount(const Schedule& s, const Period& p, Date from, Date to, Decimal128 notional_rate);
 
 // Fraction of coupon periods elapsed between `from` and `to` inside `period`
-// (stub periods are measured against their notional quasi-coupon periods).
+// in actual days (stub periods are measured against their notional quasi-coupon periods).
 // Used as the exact discounting exponent t_i.
 long double period_fraction(const Schedule& s, const Period& p, Date from, Date to);
 

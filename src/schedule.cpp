@@ -43,7 +43,8 @@ const char* to_string(StubType s) noexcept {
   return "?";
 }
 
-Schedule build_schedule(Date issue, Date maturity, Frequency freq, StubType stub, Roll roll, DayCount dc) {
+Schedule build_schedule(Date issue, Date maturity, Frequency freq, StubType stub, Roll roll, DayCount dc,
+                        Calendar cal) {
   if (!(issue < maturity)) throw std::invalid_argument("schedule: issue date must precede maturity");
   Schedule s;
   s.frequency = freq;
@@ -56,7 +57,7 @@ Schedule build_schedule(Date issue, Date maturity, Frequency freq, StubType stub
     s.backward = true;
     s.anchor = maturity;
     s.eom = is_end_of_month(maturity);
-    s.periods.push_back(Period{issue, maturity, adjust(maturity, roll), false, 0});
+    s.periods.push_back(Period{issue, maturity, adjust(maturity, roll, cal), false, 0});
     return s;
   }
 
@@ -76,7 +77,7 @@ Schedule build_schedule(Date issue, Date maturity, Frequency freq, StubType stub
     for (int j = K - 1; j >= 0; --j) {
       const Date start = (j == K - 1) ? issue : s.quasi_date(j + 1);
       const Date end = s.quasi_date(j);
-      s.periods.push_back(Period{start, end, adjust(end, roll), (j < K - 1) || exact, j});
+      s.periods.push_back(Period{start, end, adjust(end, roll, cal), (j < K - 1) || exact, j});
     }
     if (!exact && stub == StubType::LongFront && s.periods.size() >= 2) {
       Period merged{issue, s.periods[1].end, s.periods[1].pay, false, s.periods[1].anchor_index};
@@ -94,7 +95,7 @@ Schedule build_schedule(Date issue, Date maturity, Frequency freq, StubType stub
     for (int j = 0; j <= K; ++j) {
       const Date start = s.quasi_date(j);
       const Date end = (j == K) ? maturity : s.quasi_date(j + 1);
-      s.periods.push_back(Period{start, end, adjust(end, roll), (j < K) || exact, j});
+      s.periods.push_back(Period{start, end, adjust(end, roll, cal), (j < K) || exact, j});
     }
     if (!exact && stub == StubType::LongBack && s.periods.size() >= 2) {
       const size_t n = s.periods.size();
