@@ -7,7 +7,7 @@
 | **Candidate** | Itisha Maheshwari |
 | **Institution & Roll** | VIT Bhopal University \| 23BCE10851 |
 | **Repository** | https://github.com/itishacodes/yubi-challenge-1 |
-| **Target commit** | `<REPLACE_WITH_FINAL_COMMIT_SHA>` — *update right before the final push (`git rev-parse HEAD`)* |
+| **Target commit** | `8695a22a25db46fb74bff5a366d899c79dc71a61` (code freeze; the only later commit writes this hash into the docs) |
 
 A self-contained, dependency-free **C++20** engine that values fixed-rate and zero-coupon bonds
 on exact `__int128` fixed-point arithmetic, solves yield-to-maturity with a safeguarded
@@ -156,7 +156,7 @@ data/     sample_bonds.csv (50 bonds) · yield_curves.csv (GSEC_INR, AAA_CORP_IN
 ## Before final push
 
 1. `make clean && make run` → all tests pass, `OVERALL : PASS`.
-2. `docker build -t yubi-bond-engine . && docker run --rm yubi-bond-engine` on your machine.
+2. CI badge green (runs `make run` and `docker build && docker run` on x86-64).
 3. `wc -w SUBMISSION.md` ≤ 800.
-4. Commit, then replace `<REPLACE_WITH_FINAL_COMMIT_SHA>` in README.md and SUBMISSION.md with
-   `git rev-parse HEAD` of the submitted commit (a final docs-only commit is fine *before* the 5:00 PM IST freeze; submit that SHA).
+4. Target commit is `8695a22a25db46fb74bff5a366d899c79dc71a61`: all code, tests and data. The next commit only writes
+   this hash into README.md and SUBMISSION.md, so submitting either SHA evaluates identical code.

@@ -3,7 +3,7 @@
 **Candidate Name:** Itisha Maheshwari
 **Institution & Roll Identifier:** VIT Bhopal University | 23BCE10851
 **GitHub Repository Link:** https://github.com/itishacodes/yubi-challenge-1
-**Target Commit Hash:** `<REPLACE_WITH_FINAL_COMMIT_SHA>`
+**Target Commit Hash:** `8695a22a25db46fb74bff5a366d899c79dc71a61`
 
 ## 1. Problem Definition
 
