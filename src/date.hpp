@@ -66,6 +66,14 @@ bool is_holiday(Date d, Calendar cal);
 bool is_business_day(Date d, Calendar cal = Calendar::Weekend);
 Date adjust(Date d, Roll roll, Calendar cal = Calendar::Weekend);
 
+// Exchange-published holiday lists layered on top of the rule-based calendars, e.g. NSE
+// circulars for moving festivals (Holi, Diwali, Eid). CSV: calendar,date[,description].
+// Load before pricing starts; lookups are read-only (lock-free) during batch valuation.
+size_t load_holiday_file(const std::string& path);
+void add_holiday(Calendar cal, Date d);
+void clear_custom_holidays();
+size_t custom_holiday_count(Calendar cal);
+
 Calendar parse_calendar(std::string_view s);
 const char* to_string(Calendar c) noexcept;
 

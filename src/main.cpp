@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -22,6 +23,7 @@ struct Options {
   std::string bonds = "data/sample_bonds.csv";
   std::string curves = "data/yield_curves.csv";
   std::string out_dir = "output";
+  std::string holidays;  // optional exchange holiday file (calendar,date,description)
   unsigned threads = 0;  // 0 = hardware concurrency
   size_t bench = 0;
   bool verify = true;
@@ -46,7 +48,7 @@ unsigned effective_cpus() {
 
 void usage() {
   std::puts(
-      "usage: bond_engine [--bonds FILE] [--curves FILE] [--out-dir DIR] [--threads N]\n"
+      "usage: bond_engine [--bonds FILE] [--curves FILE] [--holidays FILE] [--out-dir DIR] [--threads N]\n"
       "                   [--bench N] [--bench-scaling] [--no-verify] [--no-table]");
 }
 
@@ -61,6 +63,7 @@ Options parse_args(int argc, char** argv) {
     if (a == "--bonds") o.bonds = next();
     else if (a == "--curves") o.curves = next();
     else if (a == "--out-dir") o.out_dir = next();
+    else if (a == "--holidays") o.holidays = next();
     else if (a == "--threads") o.threads = static_cast<unsigned>(std::stoul(next()));
     else if (a == "--bench") o.bench = std::stoull(next());
     else if (a == "--verify") o.verify = true;
@@ -79,13 +82,7 @@ double percentile(const std::vector<uint32_t>& sorted, double p) {
   return static_cast<double>(sorted[idx]) / 1000.0;  // ns -> us
 }
 
-struct BenchResult {
-  unsigned threads;
-  double wall_s, p50, p95, p99, max_us, throughput;
-  size_t errors;
-};
-
-BenchResult bench_run(const std::vector<BondRecord>& bonds, const CurveSet& curves, unsigned threads) {
+BenchRow bench_run(const std::vector<BondRecord>& bonds, const CurveSet& curves, unsigned threads) {
   std::vector<uint32_t> lat;
   const auto t0 = std::chrono::steady_clock::now();
   const auto res = value_batch(bonds, curves, threads, &lat);
@@ -94,8 +91,17 @@ BenchResult bench_run(const std::vector<BondRecord>& bonds, const CurveSet& curv
   std::sort(lat.begin(), lat.end());
   size_t errors = 0;
   for (const auto& r : res) errors += r.ok ? 0 : 1;
-  return {threads, wall, percentile(lat, 0.50), percentile(lat, 0.95), percentile(lat, 0.99),
-          lat.empty() ? 0.0 : lat.back() / 1000.0, static_cast<double>(bonds.size()) / wall, errors};
+  BenchRow b;
+  b.threads = threads;
+  b.bonds = bonds.size();
+  b.wall_s = wall;
+  b.p50_us = percentile(lat, 0.50);
+  b.p95_us = percentile(lat, 0.95);
+  b.p99_us = percentile(lat, 0.99);
+  b.max_us = lat.empty() ? 0.0 : lat.back() / 1000.0;
+  b.bonds_per_sec = static_cast<double>(bonds.size()) / wall;
+  b.errors = errors;
+  return b;
 }
 
 }  // namespace
@@ -112,6 +118,11 @@ int main(int argc, char** argv) {
     std::printf(" threads=%u  hardware_concurrency=%u  cgroup_cpu_budget=%u\n", threads, hw, effective_cpus());
     std::printf("==============================================================================\n");
 
+    if (!opt.holidays.empty()) {
+      const size_t n = load_holiday_file(opt.holidays);
+      std::printf("[load] %zu exchange holidays from %s (US=%zu EU=%zu IN=%zu)\n", n, opt.holidays.c_str(),
+                  custom_holiday_count(Calendar::US), custom_holiday_count(Calendar::EU), custom_holiday_count(Calendar::IN));
+    }
     const CurveSet curves = load_curves_csv(opt.curves);
     const std::vector<BondRecord> bonds = load_bonds_csv(opt.bonds);
     std::printf("[load] %zu curves from %s, %zu bonds from %s\n", curves.size(), opt.curves.c_str(), bonds.size(),
@@ -132,13 +143,17 @@ int main(int argc, char** argv) {
     write_csv(opt.out_dir + "/valuations.csv", results);
     std::printf("\n[export] %s/valuations.json, %s/valuations.csv\n", opt.out_dir.c_str(), opt.out_dir.c_str());
 
+    std::optional<InvariantReport> inv;
+    std::vector<BenchRow> bench_rows;
     if (opt.verify) {
       const InvariantReport rep = verify_invariants(bonds, results, curves, threads);
+      inv = rep;
       std::printf("\n[verify] invariants over %zu sample bonds\n", rep.bonds);
       std::printf("  Dirty == Clean + Accrued (<=1e-11)     : %s (%zu failures)\n", rep.identity_fail ? "FAIL" : "PASS", rep.identity_fail);
       std::printf("  YTM round-trip (<=1e-10)               : %s (%zu failures)\n", rep.roundtrip_fail ? "FAIL" : "PASS", rep.roundtrip_fail);
       std::printf("  Strict price-yield monotonicity        : %s (%zu failures)\n", rep.monotonic_fail ? "FAIL" : "PASS", rep.monotonic_fail);
       std::printf("  Demand elasticity law + FD (<=1e-6)    : %s (%zu failures)\n", rep.elasticity_fail ? "FAIL" : "PASS", rep.elasticity_fail);
+      std::printf("  Yield-to-worst <= yield-to-maturity    : %s (%zu callable bonds)\n", rep.ytw_fail ? "FAIL" : "PASS", rep.callable);
       std::printf("  No NaN / Inf / overflow                : %s (%zu failures)\n", rep.nonfinite_fail ? "FAIL" : "PASS", rep.nonfinite_fail);
       std::printf("  Valuation errors                       : %zu\n", rep.valuation_errors);
       std::printf("  Bitwise determinism (alt thread count) : %s\n", rep.deterministic ? "PASS" : "FAIL");
@@ -160,11 +175,24 @@ int main(int argc, char** argv) {
       std::vector<unsigned> configs = {threads};
       if (opt.scaling && threads > 1) configs.insert(configs.begin(), 1u);
       for (unsigned t : configs) {
-        const BenchResult b = bench_run(synth, curves, t);
-        std::printf("  %-8u %10.3f %10.2f %10.2f %10.2f %10.2f %14.0f %7zu\n", b.threads, b.wall_s, b.p50, b.p95, b.p99,
-                    b.max_us, b.throughput, b.errors);
+        const BenchRow b = bench_run(synth, curves, t);
+        bench_rows.push_back(b);
+        std::printf("  %-8u %10.3f %10.2f %10.2f %10.2f %10.2f %14.0f %7zu\n", b.threads, b.wall_s, b.p50_us, b.p95_us,
+                    b.p99_us, b.max_us, b.bonds_per_sec, b.errors);
       }
     }
+    char env[256];
+    std::snprintf(env, sizeof env, "Environment: %s, threads=%u, hardware_concurrency=%u, cgroup CPU budget=%u, compiler GCC %d.%d",
+#if defined(__x86_64__)
+                  "x86-64",
+#elif defined(__aarch64__)
+                  "AArch64",
+#else
+                  "unknown arch",
+#endif
+                  threads, hw, effective_cpus(), __GNUC__, __GNUC_MINOR__);
+    write_html(opt.out_dir + "/report.html", results, bonds, inv ? &*inv : nullptr, bench_rows, env);
+    std::printf("\n[report] %s/report.html (printable)\n", opt.out_dir.c_str());
   } catch (const std::exception& e) {
     std::fprintf(stderr, "fatal: %s\n", e.what());
     return 2;

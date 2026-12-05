@@ -9,10 +9,12 @@
 | **Repository** | https://github.com/itishacodes/yubi-challenge-1 |
 | **Target commit** | `8695a22a25db46fb74bff5a366d899c79dc71a61` (code freeze; the only later commit writes this hash into the docs) |
 
-A self-contained, dependency-free **C++20** engine that values fixed-rate and zero-coupon bonds
-on exact `__int128` fixed-point arithmetic, solves yield-to-maturity with a safeguarded
-Newton–Brent hybrid, produces duration/convexity/DV01 and a price-elasticity-of-demand model,
-and prices 100,000-bond batches on a lock-free work-partitioned thread pool with bit-identical output.
+A self-contained, dependency-free **C++20** engine that values fixed-rate, zero-coupon and
+**callable** bonds on exact `__int128` fixed-point arithmetic, solves yield-to-maturity and
+**yield-to-worst** with a safeguarded Newton–Brent hybrid, produces duration/convexity/DV01 and a
+price-elasticity-of-demand model, rolls payment dates on **rule-based + exchange-file holiday
+calendars**, and prices 100,000-bond batches on a lock-free work-partitioned thread pool with
+bit-identical output. Every run also writes a **printable HTML report** (`output/report.html`).
 
 ---
 
@@ -40,7 +42,7 @@ The `docker build` itself also runs the full test gate (stage `verify`), so a br
 
 CI (`.github/workflows/ci.yml`) runs `make run` and `docker build && docker run` on x86-64 for every push.
 
-CLI: `build/bond_engine --bonds F --curves F --out-dir D --threads N --bench N [--bench-scaling] [--no-verify] [--no-table]`
+CLI: `build/bond_engine --bonds F --curves F --holidays F --out-dir D --threads N --bench N [--bench-scaling] [--no-verify] [--no-table]`
 (`--threads 0` = auto: `min(hardware_concurrency, cgroup CPU quota)`).
 
 ---
@@ -89,8 +91,9 @@ CLI: `build/bond_engine --bonds F --curves F --out-dir D --threads N --bench N [
 ```
 
 Execution flow per bond: parse → `build_schedule` → locate current period → exact accrued interest →
+redemption scenarios (maturity + live calls) →
 future cash-flow ladder with exponents `t_i` (actual-day period fractions) and holiday-adjusted payment dates → model yield = interpolated curve(tenor) + spread
-(or market clean price if supplied) → Decimal128 dirty price → YTM solve → risk → demand analytics.
+(or market clean price if supplied) → Decimal128 price-to-worst → YTM/YTW solve per scenario → risk and demand on the workout scenario.
 
 ## Supported conventions
 
@@ -102,6 +105,8 @@ future cash-flow ladder with exponents `t_i` (actual-day period fractions) and h
 | Holiday calendar | `WEEKEND`, `US` (SIFMA/NYSE rules + observance), `EU` (TARGET2), `IN` (RBI/NSE fixed national holidays) — rule-generated for any year incl. Easter computus |
 | Stubs | `SHORT_FRONT` (default), `LONG_FRONT`, `SHORT_BACK`, `LONG_BACK`; EOM schedules auto-detected |
 | Pricing input | yield curve + spread (bps) **or** market clean price |
+| Call schedule | `call_schedule` column, `YYYY-MM-DD@price;…` → price-to-worst, YTM, **YTW**, workout date (calls between coupon dates pay the partial coupon) |
+| Exchange holidays | `--holidays data/holidays.csv` (`calendar,date,description`) layers published lists (NSE Holi, Diwali, Eid…) on the rule-based calendars |
 | Demand model | `ISO` (iso-elastic, η) or `SEMI` (semi-elastic in yield, β) |
 
 ## Invariants (proved by `tests/` and re-checked at runtime by `--verify`)
@@ -114,7 +119,8 @@ future cash-flow ladder with exponents `t_i` (actual-day period fractions) and h
 | 4 | YTM round-trip, y ∈ [−5%, +50%] | ≤ 1e-10 (worst observed 2.4e-29) |
 | 5 | Demand law ε_d ≤ 0, analytic = finite difference | ≤ 1e-6 (relative for \|ε\| > 1) |
 | 6 | Bitwise determinism, 1 vs N vs 3 threads, 10,000 bonds | identical FNV-1a fingerprints |
-| 7 | Adversarial 10,000 bonds (leap days, all stubs, 0–40% coupons, 1 day–50 y, ZERO) | 0 NaN/Inf/overflow |
+| 7 | Adversarial 10,000 bonds (leap days, all stubs, 0–40% coupons, 1 day–50 y, ZERO, ~2,500 callables) | 0 NaN/Inf/overflow |
+| + | Yield-to-worst ≤ yield-to-maturity; price-to-worst ≤ every scenario price | exact |
 
 ## Sample output (real run, `make run`)
 
@@ -142,15 +148,16 @@ near-linear thread scaling. Full pipeline (`make clean && make run`) measured at
 * `output/valuations.json` — per bond: model yield, YTM, clean/dirty/accrued (12 dp), durations,
   convexity, DV01, demand block (`elasticity`, `elasticity_finite_diff`, quantity, revenue, ±10/±50 bp shocks).
 * `output/valuations.csv` — flat export for spreadsheets.
+* `output/report.html` — printable one-file report (summary cards, invariant table, benchmark, full valuation table with YTW/workout). Open it and *Print → Save as PDF (landscape)* for the defense.
 
 ## Repository layout
 
 ```text
 src/      fixed_point.hpp · date.* · day_count.* · schedule.* · pricer.* · engine.* · main.cpp
 tests/    test_framework.hpp · test_fixed_point · test_day_count · test_pricer · test_adversarial
-docs/     DEFENSE_CHEATSHEET.md (one-page math / invariants / bug log)
+docs/     DEFENSE_CHEATSHEET.md (one-page math / invariants / bug log) · DESIGN_DECISIONS.md (what was built and why)
 .github/  workflows/ci.yml (make run + docker build/run on every push)
-data/     sample_bonds.csv (50 bonds) · yield_curves.csv (GSEC_INR, AAA_CORP_INR, UST_USD, BUND_EUR)
+data/     sample_bonds.csv (50 bonds, 8 callable) · yield_curves.csv (GSEC_INR, AAA_CORP_INR, UST_USD, BUND_EUR) · holidays.csv (NSE 2025–2026)
 ```
 
 ## Before final push

@@ -18,6 +18,12 @@
 
 namespace yubi {
 
+// Issuer call: the bond may be redeemed on `date` at `price` (per 100 face).
+struct CallOption {
+  Date date;
+  Decimal128 price = Decimal128::from_int(100);
+};
+
 struct BondSpec {
   std::string id;
   Date issue;
@@ -30,6 +36,7 @@ struct BondSpec {
   Roll roll = Roll::Unadjusted;
   StubType stub = StubType::ShortFront;
   Calendar calendar = Calendar::Weekend;  // holiday calendar for payment-date rolls
+  std::vector<CallOption> calls;          // call schedule (empty = bullet bond)
 };
 
 struct CashFlow {
@@ -50,8 +57,12 @@ struct PricingContext {
   Date settlement;
 };
 
-// Builds schedule, accrued interest and the future cash-flow ladder. Throws on invalid terms.
+// Builds schedule, accrued interest and the future cash-flow ladder to maturity. Throws on invalid terms.
 PricingContext prepare(const BondSpec& spec);
+
+// Same ladder, truncated at a call date: coupons accrue up to the call, then `call.price` is
+// redeemed (a call between coupon dates pays the partial coupon). Requires settlement < call < maturity.
+PricingContext prepare_to_call(const BondSpec& spec, const CallOption& call);
 
 struct PriceDerivs {
   long double price = 0;  // dirty, per 100
@@ -71,6 +82,7 @@ struct YtmResult {
   int iterations = 0;
   int newton_steps = 0;
   int fallback_steps = 0;  // Brent-style interpolation / bisection steps
+  bool above_range = false;  // target below P(+500%): the implied yield exceeds the bracket
   std::string error;
 };
 

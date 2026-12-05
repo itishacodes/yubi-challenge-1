@@ -1,7 +1,11 @@
 #include "date.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstdio>
+#include <fstream>
 #include <stdexcept>
+#include <vector>
 
 namespace yubi {
 namespace {
@@ -166,10 +170,57 @@ bool is_in_holiday(Date d, int y, int m, int dd) {
          (m == 12 && dd == 25);
 }
 
+std::array<std::vector<int32_t>, 4>& custom_holidays() {
+  static std::array<std::vector<int32_t>, 4> h;
+  return h;
+}
+
+bool is_custom_holiday(Date d, Calendar cal) {
+  const auto& v = custom_holidays()[static_cast<size_t>(cal)];
+  return !v.empty() && std::binary_search(v.begin(), v.end(), d.serial());
+}
+
 }  // namespace
+
+void add_holiday(Calendar cal, Date d) {
+  auto& v = custom_holidays()[static_cast<size_t>(cal)];
+  const auto it = std::lower_bound(v.begin(), v.end(), d.serial());
+  if (it == v.end() || *it != d.serial()) v.insert(it, d.serial());
+}
+
+void clear_custom_holidays() {
+  for (auto& v : custom_holidays()) v.clear();
+}
+
+size_t custom_holiday_count(Calendar cal) { return custom_holidays()[static_cast<size_t>(cal)].size(); }
+
+size_t load_holiday_file(const std::string& path) {
+  std::ifstream in(path);
+  if (!in) throw std::runtime_error("cannot open holiday file " + path);
+  std::string line;
+  size_t n = 0, line_no = 0;
+  while (std::getline(in, line)) {
+    ++line_no;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.empty() || line[0] == '#' || line.rfind("calendar", 0) == 0) continue;
+    const size_t c1 = line.find(',');
+    if (c1 == std::string::npos) throw std::runtime_error(path + ":" + std::to_string(line_no) + ": expected calendar,date");
+    const size_t c2 = line.find(',', c1 + 1);
+    const std::string cal = line.substr(0, c1);
+    const std::string date = line.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
+    try {
+      add_holiday(parse_calendar(cal), Date::parse(date));
+    } catch (const std::exception& e) {
+      throw std::runtime_error(path + ":" + std::to_string(line_no) + ": " + e.what());
+    }
+    ++n;
+  }
+  return n;
+}
 
 bool is_holiday(Date d, Calendar cal) {
   if (cal == Calendar::Weekend) return false;
+  if (is_custom_holiday(d, cal)) return true;
   int y, m, dd;
   d.ymd(y, m, dd);
   switch (cal) {

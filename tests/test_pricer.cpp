@@ -191,4 +191,53 @@ TEST(regression_30e360_zero_day_final_period_is_still_yield_sensitive) {
   CHECK_NEAR(r.yield, 0.4655L, 1e-10L);
 }
 
+TEST(callable_truncates_cash_flows_at_call_date) {
+  BondSpec b = bond("2020-06-15", "2035-06-15", "2025-06-16", "0.08", Frequency::SemiAnnual, DayCount::Thirty360US);
+  const PricingContext full = prepare(b);
+  const PricingContext called = prepare_to_call(b, CallOption{d("2028-06-15"), D("101.5")});
+  REQUIRE(called.flows.size() == 6);  // Dec-25 ... Jun-28
+  CHECK(called.flows.back().accrual_end == d("2028-06-15"));
+  CHECK(called.flows.back().amount == D("4") + D("101.5"));  // last coupon + call price
+  CHECK(full.flows.size() == 20);
+  CHECK(called.accrued == full.accrued);
+  // A call between coupon dates pays the partial coupon accrued up to the call.
+  const PricingContext mid = prepare_to_call(b, CallOption{d("2028-09-15"), D("100")});
+  CHECK(mid.flows.back().amount == D("8").mul_div(90, 360) + D("100"));
+  CHECK_THROWS(prepare_to_call(b, CallOption{d("2024-01-01"), D("100")}));
+  CHECK_THROWS(prepare_to_call(b, CallOption{d("2036-01-01"), D("100")}));
+}
+
+TEST(yield_to_worst_premium_and_discount_bonds) {
+  CurveSet cs;
+  cs["FLAT"] = YieldCurve{"FLAT", {{1.0L, 0.05L}}};
+  BondRecord r;
+  r.curve_id = "FLAT";
+  // Premium bond (8% coupon, 5% yield): the issuer calls at the first date, so YTW < YTM.
+  r.spec = bond("2020-06-15", "2035-06-15", "2025-06-16", "0.08", Frequency::SemiAnnual, DayCount::Thirty360US);
+  r.spec.calls = {CallOption{d("2027-06-15"), D("101")}, CallOption{d("2030-06-15"), D("100")}};
+  ValuationResult v = value_bond(r, cs);
+  REQUIRE(v.ok);
+  CHECK(v.live_calls == 2);
+  CHECK(v.ytw < v.ytm);
+  CHECK(v.workout_date == "2027-06-15");
+  CHECK_NEAR(v.ytw.to_ld(), 0.05L, 1e-10L);  // price-to-worst at the model yield round-trips to it
+  // Price-to-worst is no higher than every individual scenario price.
+  const long double ptw = v.dirty.to_ld();
+  CHECK(ptw <= price_derivs(prepare(r.spec), 0.05L).price + 1e-9L);
+  for (const CallOption& c : r.spec.calls) CHECK(ptw <= price_derivs(prepare_to_call(r.spec, c), 0.05L).price + 1e-9L);
+
+  // Discount bond (2% coupon, 5% yield): calling at par is never worse than maturity -> workout = maturity.
+  r.spec.coupon_rate = D("0.02");
+  r.spec.calls = {CallOption{d("2027-06-15"), D("100")}};
+  v = value_bond(r, cs);
+  REQUIRE(v.ok);
+  CHECK(v.workout_date == "2035-06-15");
+  CHECK(v.ytw == v.ytm);
+
+  // Expired calls are ignored.
+  r.spec.calls = {CallOption{d("2024-06-15"), D("100")}};
+  v = value_bond(r, cs);
+  CHECK(v.live_calls == 0);
+}
+
 TF_MAIN("pricer")

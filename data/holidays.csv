@@ -1,0 +1,41 @@
+# Exchange-published holiday lists layered on the rule-based calendars (calendar,date,description).
+# IN 2026: NSE Debt Segment circular NSE/DS/71968 (23-Dec-2025). IN 2025: NSE trading holiday list for 2025.
+# Weekend entries are listed for completeness; they are harmless. Replace/extend with official lists as published.
+calendar,date,description
+IN,2025-02-26,Mahashivratri
+IN,2025-03-14,Holi
+IN,2025-03-31,Id-Ul-Fitr (Ramadan Eid)
+IN,2025-04-10,Shri Mahavir Jayanti
+IN,2025-04-14,Dr. Baba Saheb Ambedkar Jayanti
+IN,2025-04-18,Good Friday
+IN,2025-05-01,Maharashtra Day
+IN,2025-08-15,Independence Day
+IN,2025-08-27,Ganesh Chaturthi
+IN,2025-10-02,Mahatma Gandhi Jayanti / Dussehra
+IN,2025-10-21,Diwali Laxmi Pujan
+IN,2025-10-22,Diwali Balipratipada
+IN,2025-11-05,Prakash Gurpurb Sri Guru Nanak Dev
+IN,2025-12-25,Christmas
+IN,2026-01-26,Republic Day
+IN,2026-02-15,Mahashivratri
+IN,2026-02-19,Chatrapati Shivaji Maharaj Jayanti
+IN,2026-03-03,Holi
+IN,2026-03-19,Gudi Padwa
+IN,2026-03-21,Id-Ul-Fitr (Ramadan Eid)
+IN,2026-03-26,Shri Ram Navami
+IN,2026-03-31,Shri Mahavir Jayanti
+IN,2026-04-01,Annual Bank Closing
+IN,2026-04-03,Good Friday
+IN,2026-04-14,Dr. Baba Saheb Ambedkar Jayanti
+IN,2026-05-01,Maharashtra Day / Buddha Pournima
+IN,2026-05-28,Bakri Id
+IN,2026-06-26,Muharram
+IN,2026-08-15,Independence Day / Parsi New Year
+IN,2026-08-26,Id-E-Milad
+IN,2026-09-14,Ganesh Chaturthi
+IN,2026-10-02,Mahatma Gandhi Jayanti
+IN,2026-10-20,Dussehra
+IN,2026-11-08,Diwali Laxmi Pujan
+IN,2026-11-10,Diwali Balipratipada
+IN,2026-11-24,Prakash Gurpurb Sri Guru Nanak Dev
+IN,2026-12-25,Christmas

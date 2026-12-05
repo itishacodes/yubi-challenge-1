@@ -20,14 +20,14 @@ test: build
 	@cd $(BUILD_DIR) && $(CTEST) --output-on-failure -j $(JOBS)
 
 valuate: build
-	@./$(BIN) --bonds data/sample_bonds.csv --curves data/yield_curves.csv --out-dir $(OUT_DIR) --threads $(THREADS)
+	@./$(BIN) --bonds data/sample_bonds.csv --curves data/yield_curves.csv --holidays data/holidays.csv --out-dir $(OUT_DIR) --threads $(THREADS)
 
 run: test
-	@./$(BIN) --bonds data/sample_bonds.csv --curves data/yield_curves.csv --out-dir $(OUT_DIR) \
+	@./$(BIN) --bonds data/sample_bonds.csv --curves data/yield_curves.csv --holidays data/holidays.csv --out-dir $(OUT_DIR) \
 	          --threads $(THREADS) --bench $(BENCH_N)
 
 bench: build
-	@./$(BIN) --bonds data/sample_bonds.csv --curves data/yield_curves.csv --out-dir $(OUT_DIR) \
+	@./$(BIN) --bonds data/sample_bonds.csv --curves data/yield_curves.csv --holidays data/holidays.csv --out-dir $(OUT_DIR) \
 	          --threads $(THREADS) --bench $(BENCH_N) --no-table --no-verify
 
 clean:

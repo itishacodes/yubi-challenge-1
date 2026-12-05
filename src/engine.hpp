@@ -40,6 +40,11 @@ struct ValuationResult {
   bool from_market_price = false;
   Decimal128 input_yield;  // curve + spread (model yield)
   Decimal128 ytm;          // solved yield-to-maturity
+  Decimal128 ytw;          // yield-to-worst over maturity + every live call (== ytm for bullets)
+  std::string workout_date;  // redemption date of the worst scenario
+  Decimal128 workout_price;  // redemption price of the worst scenario (per 100)
+  int live_calls = 0;
+  bool ytm_capped = false;  // maturity yield beyond +500% (only possible when a call is the workout)
   Decimal128 clean;        // per 100
   Decimal128 dirty;        // per 100
   Decimal128 accrued;      // per 100
@@ -53,7 +58,7 @@ struct ValuationResult {
   std::string next_pay_date;  // business-day adjusted on the bond's calendar
   int solver_iterations = 0;
   int cashflows = 0;
-  long double roundtrip_error = 0;  // |ytm - input_yield| when priced from the curve
+  long double roundtrip_error = 0;  // |ytw - input_yield| when priced from the curve
 };
 
 CurveSet load_curves_csv(const std::string& path);
@@ -78,16 +83,28 @@ uint64_t fingerprint(const std::vector<ValuationResult>& results);
 
 struct InvariantReport {
   size_t bonds = 0, identity_fail = 0, roundtrip_fail = 0, monotonic_fail = 0,
-         elasticity_fail = 0, nonfinite_fail = 0, valuation_errors = 0;
+         elasticity_fail = 0, nonfinite_fail = 0, valuation_errors = 0, ytw_fail = 0, callable = 0;
   bool deterministic = true;
   bool passed() const {
-    return identity_fail + roundtrip_fail + monotonic_fail + elasticity_fail + nonfinite_fail +
+    return identity_fail + roundtrip_fail + monotonic_fail + elasticity_fail + nonfinite_fail + ytw_fail +
                valuation_errors == 0 && deterministic;
   }
 };
 
 InvariantReport verify_invariants(const std::vector<BondRecord>& bonds, const std::vector<ValuationResult>& results,
                                   const CurveSet& curves, unsigned threads);
+
+struct BenchRow {
+  unsigned threads = 1;
+  size_t bonds = 0;
+  double wall_s = 0, p50_us = 0, p95_us = 0, p99_us = 0, max_us = 0, bonds_per_sec = 0;
+  size_t errors = 0;
+};
+
+// Self-contained printable HTML report (valuation table, invariant results, benchmark).
+void write_html(const std::string& path, const std::vector<ValuationResult>& results,
+                const std::vector<BondRecord>& bonds, const InvariantReport* invariants,
+                const std::vector<BenchRow>& bench, const std::string& environment);
 
 void print_table(std::ostream& os, const std::vector<ValuationResult>& results, const std::vector<BondRecord>& bonds);
 void write_json(const std::string& path, const std::vector<ValuationResult>& results);

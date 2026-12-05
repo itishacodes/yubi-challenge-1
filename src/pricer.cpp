@@ -14,10 +14,15 @@ inline long double xlog1p(long double x) { return std::log1p(x); }
 
 }  // namespace
 
-PricingContext prepare(const BondSpec& spec) {
+namespace {
+
+PricingContext prepare_impl(const BondSpec& spec, Date redemption, Decimal128 redemption_amount) {
   if (spec.settlement < spec.issue) throw std::invalid_argument("settlement precedes issue date");
   if (!(spec.settlement < spec.maturity)) throw std::invalid_argument("bond has matured at settlement");
   if (spec.coupon_rate < Decimal128{}) throw std::invalid_argument("negative coupon rate");
+  if (!(spec.settlement < redemption) || spec.maturity < redemption) {
+    throw std::invalid_argument("redemption date must lie in (settlement, maturity]");
+  }
 
   PricingContext ctx;
   ctx.schedule = build_schedule(spec.issue, spec.maturity, spec.frequency, spec.stub, spec.roll, spec.day_count,
@@ -41,16 +46,31 @@ PricingContext prepare(const BondSpec& spec) {
   long double t = 0.0L;
   for (size_t j = k; j < periods.size(); ++j) {
     const Period& p = periods[j];
-    t += period_fraction(ctx.schedule, p, j == k ? spec.settlement : p.start, p.end);
+    const bool last = !(p.end < redemption);  // redemption falls inside (or at the end of) this period
+    const Date end = last ? redemption : p.end;
+    const Date from = j == k ? spec.settlement : p.start;
+    t += period_fraction(ctx.schedule, p, from, end);
     Decimal128 amount{};
     if (!zero) {
-      amount = p.regular ? notional_rate.mul_div(1, ctx.comp_freq)
-                         : accrual_amount(ctx.schedule, p, p.start, p.end, notional_rate);
+      amount = (p.regular && end == p.end) ? notional_rate.mul_div(1, ctx.comp_freq)
+                                           : accrual_amount(ctx.schedule, p, p.start, end, notional_rate);
     }
-    if (j + 1 == periods.size()) amount += hundred;
-    ctx.flows.push_back(CashFlow{p.end, p.pay, amount, amount.to_ld(), t, j > k && p.regular});
+    const Date pay = end == p.end ? p.pay : adjust(end, spec.roll, spec.calendar);
+    if (last) amount += redemption_amount;
+    ctx.flows.push_back(CashFlow{end, pay, amount, amount.to_ld(), t, j > k && p.regular && end == p.end});
+    if (last) break;
   }
   return ctx;
+}
+
+}  // namespace
+
+PricingContext prepare(const BondSpec& spec) { return prepare_impl(spec, spec.maturity, Decimal128::from_int(100)); }
+
+PricingContext prepare_to_call(const BondSpec& spec, const CallOption& call) {
+  if (!(call.date < spec.maturity)) throw std::invalid_argument("call date must precede maturity");
+  if (call.price <= Decimal128{}) throw std::invalid_argument("call price must be positive");
+  return prepare_impl(spec, call.date, call.price);
 }
 
 PriceDerivs price_derivs(const PricingContext& ctx, long double y) {
@@ -105,6 +125,7 @@ YtmResult solve_ytm(const PricingContext& ctx, long double target, long double g
   if (fa == 0.0L) { res.yield = a; res.converged = true; return res; }
   if (fb == 0.0L) { res.yield = b; res.converged = true; return res; }
   if (fa < 0.0L || fb > 0.0L) {
+    res.above_range = fb > 0.0L;
     res.error = "target price outside attainable range for y in [-50%, 500%]";
     return res;
   }

@@ -245,4 +245,21 @@ TEST(schedule_payment_dates_skip_holidays) {
   }
 }
 
+TEST(exchange_holiday_file_adds_moving_festivals) {
+  clear_custom_holidays();
+  CHECK(!is_holiday(d("2026-03-03"), Calendar::IN));  // Holi is lunar: not in the rule-based set
+  const size_t n = load_holiday_file("data/holidays.csv");
+  CHECK(n >= 30);
+  CHECK(is_holiday(d("2026-03-03"), Calendar::IN));   // Holi 2026
+  CHECK(is_holiday(d("2025-10-21"), Calendar::IN));   // Diwali Laxmi Pujan 2025
+  CHECK(is_holiday(d("2026-11-10"), Calendar::IN));   // Diwali Balipratipada 2026
+  CHECK(!is_holiday(d("2026-03-03"), Calendar::US));  // other calendars untouched
+  CHECK(adjust(d("2025-10-21"), Roll::Following, Calendar::IN) == d("2025-10-23"));  // skips 21st and 22nd
+  add_holiday(Calendar::US, d("2025-01-09"));  // ad-hoc closure (National Day of Mourning)
+  CHECK(is_holiday(d("2025-01-09"), Calendar::US));
+  CHECK_THROWS(load_holiday_file("data/does_not_exist.csv"));
+  clear_custom_holidays();
+  CHECK(!is_holiday(d("2026-03-03"), Calendar::IN));
+}
+
 TF_MAIN("day_count")

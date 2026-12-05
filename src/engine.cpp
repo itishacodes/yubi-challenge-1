@@ -171,6 +171,18 @@ std::vector<BondRecord> load_bonds_csv(const std::string& path) {
       s.roll = t.get(r, "roll").empty() ? Roll::Unadjusted : parse_roll(t.get(r, "roll"));
       s.stub = parse_stub(t.get(r, "stub"));
       s.calendar = parse_calendar(t.get(r, "calendar"));
+      // call_schedule: "YYYY-MM-DD@price;YYYY-MM-DD@price" (price per 100 face)
+      const std::string& cs = t.get(r, "call_schedule");
+      for (size_t pos = 0; pos < cs.size();) {
+        const size_t semi = std::min(cs.find(';', pos), cs.size());
+        const std::string item(trim(std::string_view(cs).substr(pos, semi - pos)));
+        if (!item.empty()) {
+          const size_t at = item.find('@');
+          if (at == std::string::npos) throw std::invalid_argument("call_schedule entry needs date@price: " + item);
+          s.calls.push_back(CallOption{Date::parse(item.substr(0, at)), Decimal128::parse(item.substr(at + 1))});
+        }
+        pos = semi + 1;
+      }
       s.issue = Date::parse(t.get(r, "issue_date"));
       s.maturity = Date::parse(t.get(r, "maturity_date"));
       s.settlement = Date::parse(t.get(r, "settlement_date"));
@@ -203,32 +215,69 @@ ValuationResult value_bond(const BondRecord& bond, const CurveSet& curves) {
     const long double y_model = y_bench + bond.spread_bps * 1e-4L;
     r.input_yield = checked(y_model, "model yield");
 
+    // Redemption scenarios: maturity plus every call still live after settlement.
+    std::vector<PricingContext> scen;
+    std::vector<CallOption> scen_call;
+    scen.reserve(1 + spec.calls.size());
+    scen.push_back(ctx);
+    scen_call.push_back(CallOption{spec.maturity, Decimal128::from_int(100)});
+    for (const CallOption& c : spec.calls) {
+      if (spec.settlement < c.date && c.date < spec.maturity) {
+        scen.push_back(prepare_to_call(spec, c));
+        scen_call.push_back(c);
+      }
+    }
+    r.live_calls = static_cast<int>(scen.size()) - 1;
+
     Decimal128 dirty;
-    YtmResult sol;
     if (bond.market_clean) {
       dirty = *bond.market_clean + ctx.accrued;
-      sol = solve_ytm(ctx, dirty.to_ld(), y_model);
       r.from_market_price = true;
     } else {
-      dirty = dirty_price(ctx, y_model);
-      // Deliberately start from the coupon rate so the solver does real work (round-trip proof).
-      sol = solve_ytm(ctx, dirty.to_ld(), spec.coupon_rate.to_ld());
-      r.roundtrip_error = std::fabs(sol.yield - y_model);
+      // Price-to-worst: the issuer exercises whichever redemption is cheapest for it.
+      dirty = dirty_price(scen[0], y_model);
+      for (size_t i = 1; i < scen.size(); ++i) dirty = std::min(dirty, dirty_price(scen[i], y_model));
     }
-    if (!sol.converged) throw std::runtime_error("YTM: " + sol.error);
-    const long double y = sol.yield;
+    const long double target = dirty.to_ld();
+    // Deliberately start the curve path from the coupon rate so the solver does real work.
+    const long double guess = bond.market_clean ? y_model : spec.coupon_rate.to_ld();
+    size_t worst = 0;
+    long double ytm = kYieldHi, ytw = 0;
+    bool have_worst = false;
+    int iterations = 0;
+    for (size_t i = 0; i < scen.size(); ++i) {
+      const YtmResult sol = solve_ytm(scen[i], target, guess);
+      iterations += sol.iterations;
+      if (!sol.converged) {
+        // A redemption whose implied yield exceeds +500% can never be the worst case: skip it.
+        if (sol.above_range && scen.size() > 1) {
+          if (i == 0) r.ytm_capped = true;
+          continue;
+        }
+        throw std::runtime_error("YTM: " + sol.error);
+      }
+      if (i == 0) ytm = sol.yield;
+      if (!have_worst || sol.yield < ytw) { ytw = sol.yield; worst = i; have_worst = true; }
+    }
+    if (!have_worst) throw std::runtime_error("YTM: no redemption scenario attainable");
+    if (!bond.market_clean) r.roundtrip_error = std::fabs(ytw - y_model);
+    const PricingContext& wctx = scen[worst];
+    const long double y = ytw;
+    r.ytw = checked(ytw, "ytw");
+    r.workout_date = scen_call[worst].date.to_string();
+    r.workout_price = scen_call[worst].price;
 
-    const RiskMetrics risk = risk_metrics(ctx, y);
+    const RiskMetrics risk = risk_metrics(wctx, y);
     DemandSpec ds;
     ds.model = bond.demand_model;
     ds.param = bond.demand_param;
     ds.base_quantity = bond.base_demand > 0 ? bond.base_demand : spec.face.to_ld();
     ds.benchmark_yield = y_bench;
-    ds.reference_price = price_derivs(ctx, y_model).price;  // iso-elastic anchor: fair value at curve + spread
-    const DemandResult dm = demand_analytics(ctx, y, ds);
+    ds.reference_price = price_derivs(wctx, y_model).price;  // iso-elastic anchor: fair value at curve + spread
+    const DemandResult dm = demand_analytics(wctx, y, ds);
 
     const long double face = spec.face.to_ld();
-    r.ytm = checked(y, "ytm");
+    r.ytm = checked(ytm, "ytm");
     r.dirty = dirty;
     r.accrued = ctx.accrued;
     r.clean = dirty - ctx.accrued;
@@ -250,8 +299,8 @@ ValuationResult value_bond(const BondRecord& bond, const CurveSet& curves) {
     r.drev_p10 = checked(dm.shocks[2].revenue_change, "drev");
     r.drev_p50 = checked(dm.shocks[3].revenue_change, "drev");
     r.next_pay_date = ctx.flows.front().pay_date.to_string();
-    r.solver_iterations = sol.iterations;
-    r.cashflows = static_cast<int>(ctx.flows.size());
+    r.solver_iterations = iterations;
+    r.cashflows = static_cast<int>(wctx.flows.size());
     r.ok = true;
   } catch (const std::exception& e) {
     r.ok = false;
@@ -353,6 +402,17 @@ std::vector<BondRecord> generate_bonds(size_t n, uint64_t seed, bool adversarial
       b.spread_bps = static_cast<long double>(rng.range(0, 300));
     }
     if (!(s.issue < s.maturity)) s.issue = s.maturity.add_days(-1);
+    {  // independent stream so call schedules do not perturb the rest of the portfolio
+      SplitMix64 crng{seed ^ (0xC0FFEEULL + i * 0x9E3779B97F4A7C15ULL)};
+      const int32_t life = s.maturity - s.settlement;
+      if (life > 3 && crng.unit() < (adversarial ? 0.25 : 0.15)) {
+        const int ncalls = static_cast<int>(crng.range(1, 3));
+        for (int c = 0; c < ncalls; ++c) {
+          const Date cd = s.settlement.add_days(static_cast<int32_t>(crng.range(1, life - 1)));
+          s.calls.push_back(CallOption{cd, Decimal128::from_raw(static_cast<i128>(crng.range(10000, 10500)) * 10000000000LL)});
+        }
+      }
+    }
     b.demand_model = (i % 2 == 0) ? DemandModel::SemiElasticYield : DemandModel::IsoElastic;
     b.demand_param = b.demand_model == DemandModel::IsoElastic ? 0.5L + static_cast<long double>(rng.range(0, 450)) / 100.0L
                                                                : 5.0L + static_cast<long double>(rng.range(0, 4500)) / 100.0L;
@@ -368,7 +428,7 @@ uint64_t fingerprint(const std::vector<ValuationResult>& results) {
     fnv_mix(h, r.id.data(), r.id.size());
     const unsigned char ok = r.ok ? 1 : 0;
     fnv_mix(h, &ok, 1);
-    const Decimal128* fields[] = {&r.input_yield, &r.ytm, &r.clean, &r.dirty, &r.accrued, &r.accrued_position,
+    const Decimal128* fields[] = {&r.input_yield, &r.ytm, &r.ytw, &r.workout_price, &r.clean, &r.dirty, &r.accrued, &r.accrued_position,
                                   &r.macaulay, &r.modified, &r.convexity, &r.dv01, &r.elasticity, &r.elasticity_fd,
                                   &r.demand_qty, &r.revenue, &r.dq_m50, &r.dq_m10, &r.dq_p10, &r.dq_p50,
                                   &r.drev_m50, &r.drev_m10, &r.drev_p10, &r.drev_p50};
@@ -394,11 +454,14 @@ InvariantReport verify_invariants(const std::vector<BondRecord>& bonds, const st
       continue;
     }
     if ((r.dirty - (r.clean + r.accrued)).abs() > identity_tol) ++rep.identity_fail;
+    if (r.live_calls > 0) ++rep.callable;
+    if (r.ytw > r.ytm) ++rep.ytw_fail;  // yield-to-worst can never exceed yield-to-maturity
 
     const PricingContext ctx = prepare(bonds[i].spec);
     const long double y = r.ytm.to_ld();
     const PriceDerivs pd = price_derivs(ctx, y);
     if (!r.from_market_price) {
+      // Round-trip is measured on the workout scenario (yield-to-worst == model yield).
       // 1e-10, widened only by the Decimal128 price quantum when |dP/dy| is tiny.
       const long double quantum = static_cast<long double>(ctx.flows.size() + 1) * 1e-12L / std::fabs(pd.d1);
       if (r.roundtrip_error > std::max(1e-10L, quantum)) ++rep.roundtrip_fail;
@@ -420,10 +483,10 @@ InvariantReport verify_invariants(const std::vector<BondRecord>& bonds, const st
 
 void print_table(std::ostream& os, const std::vector<ValuationResult>& results, const std::vector<BondRecord>& bonds) {
   char line[512];
-  std::snprintf(line, sizeof line, "%-16s %-12s %-10s %4s %12s %12s %10s %10s %8s %9s %14s %9s %9s %3s\n",
-                "BOND", "DAYCOUNT", "FREQ", "SRC", "CLEAN", "DIRTY", "ACCRUED", "YTM%", "MODDUR", "CONVEX",
+  std::snprintf(line, sizeof line, "%-16s %-12s %-10s %4s %12s %12s %10s %10s %10s %8s %9s %14s %9s %9s %3s\n",
+                "BOND", "DAYCOUNT", "FREQ", "SRC", "CLEAN", "DIRTY", "ACCRUED", "YTM%", "YTW%", "MODDUR", "CONVEX",
                 "DV01(pos)", "ELAST", "dQ+10bp%", "IT");
-  os << line << std::string(154, '-') << '\n';
+  os << line << std::string(165, '-') << '\n';
   for (size_t i = 0; i < results.size(); ++i) {
     const ValuationResult& r = results[i];
     const BondSpec& s = bonds[i].spec;
@@ -434,13 +497,125 @@ void print_table(std::ostream& os, const std::vector<ValuationResult>& results, 
     }
     const std::string ytm_pct = r.ytm.mul_div(100, 1).to_string(6);
     const std::string dq_pct = r.dq_p10.mul_div(100, 1).to_string(4);
-    std::snprintf(line, sizeof line, "%-16s %-12s %-10s %4s %12s %12s %10s %10s %8s %9s %14s %9s %9s %3d\n",
+    const std::string ytw_pct = r.ytw.mul_div(100, 1).to_string(6);
+    std::snprintf(line, sizeof line, "%-16s %-12s %-10s %4s %12s %12s %10s %10s %10s %8s %9s %14s %9s %9s %3d\n",
                   r.id.c_str(), to_string(s.day_count), to_string(s.frequency), r.from_market_price ? "MKT" : "CRV",
                   r.clean.to_string(6).c_str(), r.dirty.to_string(6).c_str(), r.accrued.to_string(6).c_str(),
-                  ytm_pct.c_str(), r.modified.to_string(4).c_str(), r.convexity.to_string(3).c_str(),
+                  ytm_pct.c_str(), ytw_pct.c_str(), r.modified.to_string(4).c_str(), r.convexity.to_string(3).c_str(),
                   r.dv01.to_string(2).c_str(), r.elasticity.to_string(4).c_str(), dq_pct.c_str(), r.solver_iterations);
     os << line;
   }
+}
+
+namespace {
+std::string html_escape(const std::string& s) {
+  std::string o;
+  for (char c : s) {
+    switch (c) {
+      case '<': o += "&lt;"; break;
+      case '>': o += "&gt;"; break;
+      case '&': o += "&amp;"; break;
+      case '"': o += "&quot;"; break;
+      default: o.push_back(c);
+    }
+  }
+  return o;
+}
+}  // namespace
+
+void write_html(const std::string& path, const std::vector<ValuationResult>& results,
+                const std::vector<BondRecord>& bonds, const InvariantReport* inv,
+                const std::vector<BenchRow>& bench, const std::string& environment) {
+  std::ofstream out(path);
+  if (!out) throw std::runtime_error("cannot write " + path);
+  size_t ok = 0;
+  for (const auto& r : results) ok += r.ok ? 1 : 0;
+  out << R"(<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>Yubi Bond Pricing Engine - Valuation Report</title>
+<style>
+@page { size: A4 landscape; margin: 10mm; }
+body { font-family: "DejaVu Sans", Helvetica, Arial, sans-serif; color: #111; margin: 24px; font-size: 12px; }
+h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 15px; margin: 22px 0 8px; border-bottom: 2px solid #111; padding-bottom: 3px; }
+.meta { color: #444; margin-bottom: 12px; } .meta b { color: #111; }
+table { border-collapse: collapse; width: 100%; } th, td { padding: 3px 6px; border-bottom: 1px solid #ddd; text-align: right; white-space: nowrap; }
+th { background: #f2f2f2; border-bottom: 2px solid #999; font-size: 11px; } td.l, th.l { text-align: left; }
+tr:nth-child(even) td { background: #fafafa; } .pass { color: #0a7d32; font-weight: 700; } .fail { color: #b00020; font-weight: 700; }
+.cards { display: flex; gap: 12px; flex-wrap: wrap; } .card { border: 1px solid #ccc; padding: 8px 12px; min-width: 150px; }
+.card .v { font-size: 18px; font-weight: 700; } .card .k { color: #555; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.small { font-size: 10px; color: #555; } tr { page-break-inside: avoid; } .valuation { font-size: 10.5px; }
+@media print { body { margin: 0; } .noprint { display: none; } h2 { page-break-after: avoid; } }
+</style></head><body>
+<h1>High-Precision Bond Pricing Engine &mdash; Valuation Report</h1>
+<div class="meta">Problem 1 &middot; Itisha Maheshwari &middot; VIT Bhopal University | 23BCE10851 &middot; <b>Decimal128</b> (__int128, scale 1e12, round-half-even) &middot; prices per 100 face</div>
+<div class="meta">)" << html_escape(environment) << R"(</div>
+<div class="noprint small">Tip: use your browser's Print &rarr; Save as PDF (landscape) for a handout.</div>
+<div class="cards">)";
+  const char* status = inv ? (inv->passed() ? "PASS" : "FAIL") : "not run";
+  out << "<div class=\"card\"><div class=\"k\">Bonds valued</div><div class=\"v\">" << ok << " / " << results.size() << "</div></div>";
+  out << "<div class=\"card\"><div class=\"k\">Invariants</div><div class=\"v " << (inv && inv->passed() ? "pass" : "fail") << "\">" << status << "</div></div>";
+  if (!bench.empty()) {
+    const BenchRow& b = bench.back();
+    char buf[256];
+    std::snprintf(buf, sizeof buf, "<div class=\"card\"><div class=\"k\">Throughput (%u thr)</div><div class=\"v\">%.0f bonds/s</div></div>"
+                  "<div class=\"card\"><div class=\"k\">p50 / p99 latency</div><div class=\"v\">%.1f / %.1f &micro;s</div></div>",
+                  b.threads, b.bonds_per_sec, b.p50_us, b.p99_us);
+    out << buf;
+  }
+  out << "</div>\n";
+
+  if (inv) {
+    auto row = [&](const char* name, const char* tol, size_t fails) {
+      out << "<tr><td class=\"l\">" << name << "</td><td class=\"l\">" << tol << "</td><td>" << fails << "</td><td class=\""
+          << (fails ? "fail\">FAIL" : "pass\">PASS") << "</td></tr>\n";
+    };
+    out << "<h2>Invariant verification (" << inv->bonds << " bonds, " << inv->callable << " callable)</h2>\n"
+        << "<table><tr><th class=\"l\">Invariant</th><th class=\"l\">Tolerance</th><th>Failures</th><th>Result</th></tr>\n";
+    row("Dirty = Clean + Accrued", "&le; 1e-11", inv->identity_fail);
+    row("YTM / YTW round-trip from model price", "&le; 1e-10", inv->roundtrip_fail);
+    row("Strict price-yield monotonicity", "P(y-1bp) &gt; P(y) &gt; P(y+1bp)", inv->monotonic_fail);
+    row("Demand law &epsilon; &le; 0 and analytic = finite difference", "&le; 1e-6 (relative)", inv->elasticity_fail);
+    row("Yield-to-worst &le; yield-to-maturity", "exact", inv->ytw_fail);
+    row("No NaN / Inf / overflow", "none", inv->nonfinite_fail);
+    row("Valuation errors", "none", inv->valuation_errors);
+    out << "<tr><td class=\"l\">Bitwise determinism (alternate thread count)</td><td class=\"l\">identical FNV-1a</td><td>-</td><td class=\""
+        << (inv->deterministic ? "pass\">PASS" : "fail\">FAIL") << "</td></tr></table>\n";
+  }
+
+  if (!bench.empty()) {
+    out << "<h2>Throughput benchmark (" << bench.back().bonds << " synthetic bonds, full pipeline per bond)</h2>\n"
+        << "<table><tr><th>Threads</th><th>Wall (s)</th><th>p50 (&micro;s)</th><th>p95 (&micro;s)</th><th>p99 (&micro;s)</th>"
+           "<th>Max (&micro;s)</th><th>Bonds/sec</th><th>Errors</th></tr>\n";
+    for (const BenchRow& b : bench) {
+      char buf[512];
+      std::snprintf(buf, sizeof buf, "<tr><td>%u</td><td>%.3f</td><td>%.2f</td><td>%.2f</td><td>%.2f</td><td>%.2f</td><td>%.0f</td><td>%zu</td></tr>\n",
+                    b.threads, b.wall_s, b.p50_us, b.p95_us, b.p99_us, b.max_us, b.bonds_per_sec, b.errors);
+      out << buf;
+    }
+    out << "</table>\n";
+  }
+
+  out << "<h2>Valuations</h2>\n<table class=\"valuation\"><tr><th class=\"l\">Bond</th><th class=\"l\">Issuer</th><th class=\"l\">Conv.</th>"
+         "<th class=\"l\">Freq</th><th class=\"l\">Cal</th><th>Src</th><th>Clean</th><th>Dirty</th><th>Accrued</th><th>YTM %</th><th>YTW %</th>"
+         "<th class=\"l\">Workout</th><th>Mod dur</th><th>Convexity</th><th>DV01 (pos)</th><th>&epsilon;<sub>d</sub></th><th>&Delta;Q +10bp %</th></tr>\n";
+  for (size_t i = 0; i < results.size(); ++i) {
+    const ValuationResult& r = results[i];
+    const BondSpec& s = bonds[i].spec;
+    out << "<tr><td class=\"l\">" << html_escape(r.id) << "</td><td class=\"l\">" << html_escape(bonds[i].issuer) << "</td><td class=\"l\">"
+        << to_string(s.day_count) << "</td><td class=\"l\">" << to_string(s.frequency) << "</td><td class=\"l\">" << to_string(s.calendar) << "</td>";
+    if (!r.ok) {
+      out << "<td colspan=\"12\" class=\"l fail\">" << html_escape(r.error) << "</td></tr>\n";
+      continue;
+    }
+    out << "<td>" << (r.from_market_price ? "MKT" : "CRV") << "</td><td>" << r.clean.to_string(6) << "</td><td>" << r.dirty.to_string(6)
+        << "</td><td>" << r.accrued.to_string(6) << "</td><td>" << r.ytm.mul_div(100, 1).to_string(4) << "</td><td>"
+        << r.ytw.mul_div(100, 1).to_string(4) << "</td><td class=\"l\">" << r.workout_date
+        << (r.workout_date != s.maturity.to_string() ? " (call)" : "") << "</td><td>" << r.modified.to_string(4) << "</td><td>" << r.convexity.to_string(2)
+        << "</td><td>" << r.dv01.to_string(2) << "</td><td>" << r.elasticity.to_string(4) << "</td><td>"
+        << r.dq_p10.mul_div(100, 1).to_string(4) << "</td></tr>\n";
+  }
+  out << "</table>\n<p class=\"small\">CRV = priced from interpolated curve + spread (price-to-worst for callables); MKT = yields implied from the quoted clean price. "
+         "YTW = minimum yield over maturity and every live call; risk and demand analytics use the workout scenario. "
+         "DV01 is per position face. Generated by bond_engine.</p>\n</body></html>\n";
 }
 
 void write_json(const std::string& path, const std::vector<ValuationResult>& results) {
@@ -456,6 +631,9 @@ void write_json(const std::string& path, const std::vector<ValuationResult>& res
     } else {
       out << ", \"source\": \"" << (r.from_market_price ? "market_price" : "curve") << "\""
           << ", \"model_yield\": " << r.input_yield.to_string() << ", \"ytm\": " << r.ytm.to_string()
+          << ", \"ytw\": " << r.ytw.to_string() << ", \"workout_date\": \"" << r.workout_date
+          << "\", \"workout_price\": " << r.workout_price.to_string(6) << ", \"live_calls\": " << r.live_calls
+          << ", \"ytm_capped\": " << (r.ytm_capped ? "true" : "false")
           << ", \"clean_price\": " << r.clean.to_string() << ", \"dirty_price\": " << r.dirty.to_string()
           << ", \"accrued_interest\": " << r.accrued.to_string()
           << ", \"accrued_position\": " << r.accrued_position.to_string(6)
@@ -479,11 +657,11 @@ void write_json(const std::string& path, const std::vector<ValuationResult>& res
 void write_csv(const std::string& path, const std::vector<ValuationResult>& results) {
   std::ofstream out(path);
   if (!out) throw std::runtime_error("cannot write " + path);
-  out << "bond_id,ok,source,ytm,clean_price,dirty_price,accrued_interest,macaulay_duration,modified_duration,"
+  out << "bond_id,ok,source,ytm,ytw,workout_date,clean_price,dirty_price,accrued_interest,macaulay_duration,modified_duration,"
          "convexity,dv01_position,elasticity,dq_minus50bp,dq_minus10bp,dq_plus10bp,dq_plus50bp,error\n";
   for (const ValuationResult& r : results) {
     out << r.id << ',' << (r.ok ? "1" : "0") << ',' << (r.from_market_price ? "market" : "curve") << ','
-        << r.ytm.to_string() << ',' << r.clean.to_string() << ',' << r.dirty.to_string() << ','
+        << r.ytm.to_string() << ',' << r.ytw.to_string() << ',' << r.workout_date << ',' << r.clean.to_string() << ',' << r.dirty.to_string() << ','
         << r.accrued.to_string() << ',' << r.macaulay.to_string(10) << ',' << r.modified.to_string(10) << ','
         << r.convexity.to_string(10) << ',' << r.dv01.to_string(6) << ',' << r.elasticity.to_string(10) << ','
         << r.dq_m50.to_string(10) << ',' << r.dq_m10.to_string(10) << ',' << r.dq_p10.to_string(10) << ','
