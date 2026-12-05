@@ -101,6 +101,26 @@ struct RiskMetrics {
 
 RiskMetrics risk_metrics(const PricingContext& ctx, long double y);
 
+// Issuer call option valued on a Ho-Lee binomial short-rate lattice:
+//   r(i,j) = theta_i + sigma*sqrt(dt)*(2j - i),  p = 1/2,  dt = T / steps (uniform)
+// theta_i is fitted in closed form (forward induction on Arrow-Debreu prices) so the lattice
+// reprices every zero-coupon bond on its grid exactly for the flat curve at yield `y`.
+// Backward induction: flows are added at their exact times (sub-step discounting at the node
+// rate); on a call date the issuer redeems if the continuation value exceeds call price +
+// accrued, i.e. V = min(V, K + AI). Normal rates, so negative yields are allowed.
+// Computed in double (a model value, not a ledger amount); rounded into Decimal128 by callers.
+struct CallTreeResult {
+  long double straight = 0;  // non-callable bond on the lattice (dirty, per 100)
+  long double callable = 0;  // callable bond on the lattice (dirty, per 100)
+  long double option = 0;    // issuer's call option = straight - callable (>= 0)
+  int steps = 0;
+};
+
+// `calls[i]` must correspond to `call_ladders[i]` (= prepare_to_call(spec, calls[i])).
+CallTreeResult call_option_tree(const PricingContext& maturity, const std::vector<PricingContext>& call_ladders,
+                                const std::vector<CallOption>& calls, long double y, long double sigma,
+                                int max_steps = 240);
+
 enum class DemandModel : uint8_t { IsoElastic, SemiElasticYield };
 
 struct DemandSpec {

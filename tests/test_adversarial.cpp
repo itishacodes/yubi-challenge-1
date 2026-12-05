@@ -60,7 +60,7 @@ TEST(adversarial_all_invariants_hold) {
   std::printf("    identity=%zu roundtrip=%zu monotonic=%zu elasticity=%zu nonfinite=%zu errors=%zu det=%d\n",
               rep.identity_fail, rep.roundtrip_fail, rep.monotonic_fail, rep.elasticity_fail, rep.nonfinite_fail,
               rep.valuation_errors, rep.deterministic ? 1 : 0);
-  std::printf("    callable bonds=%zu ytw<=ytm failures=%zu\n", rep.callable, rep.ytw_fail);
+  std::printf("    callable bonds=%zu ytw<=ytm failures=%zu lattice failures=%zu holiday warnings=%zu\n", rep.callable, rep.ytw_fail, rep.tree_fail, rep.holiday_warnings);
   CHECK(rep.callable > 1000);
   CHECK(rep.passed());
 }

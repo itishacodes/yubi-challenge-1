@@ -1,7 +1,9 @@
 #include "pricer.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <vector>
 
 namespace yubi {
 namespace {
@@ -200,6 +202,109 @@ RiskMetrics risk_metrics(const PricingContext& ctx, long double y) {
   r.macaulay = r.modified * (1.0L + y / f);
   r.convexity = pd.d2 / pd.price;
   r.dv01 = -pd.d1 * 1e-4L;
+  return r;
+}
+
+CallTreeResult call_option_tree(const PricingContext& mat, const std::vector<PricingContext>& call_ladders,
+                                const std::vector<CallOption>& calls, long double y, long double sigma, int max_steps) {
+  if (call_ladders.size() != calls.size()) throw std::invalid_argument("call ladders / call terms size mismatch");
+  if (mat.flows.empty()) throw std::invalid_argument("no cash flows");
+  if (!(sigma >= 0.0L) || !std::isfinite(sigma)) throw std::invalid_argument("rate volatility must be >= 0");
+  const double f = static_cast<double>(mat.comp_freq);
+  if (!(1.0L + y / mat.comp_freq > 0.0L)) throw std::domain_error("yield below -100% per period");
+  const double rho = f * std::log1p(static_cast<double>(y) / f);  // continuously-compounded equivalent
+
+  struct Event { double t; double amount; bool call; int step; double lambda; };
+  std::vector<Event> ev;
+  ev.reserve(mat.flows.size() + calls.size());
+  for (const CashFlow& cf : mat.flows) ev.push_back({static_cast<double>(cf.t) / f, static_cast<double>(cf.amount_ld), false, 0, 1.0});
+  for (size_t i = 0; i < calls.size(); ++i) {
+    const CashFlow& last = call_ladders[i].flows.back();
+    // On a coupon date the coupon is paid either way (it is a regular flow); between coupon dates
+    // the issuer also pays the partial coupon accrued up to the call.
+    bool on_coupon = false;
+    for (const CashFlow& cf : mat.flows) on_coupon = on_coupon || cf.accrual_end == last.accrual_end;
+    const long double k = calls[i].price.to_ld();
+    const long double ai = on_coupon ? 0.0L : last.amount_ld - k;
+    ev.push_back({static_cast<double>(last.t) / f, static_cast<double>(k + ai), true, 0, 1.0});
+  }
+  // Latest first; at equal times the call decision precedes the coupon paid on that date.
+  std::sort(ev.begin(), ev.end(), [](const Event& a, const Event& b) { return a.t != b.t ? a.t > b.t : a.call > b.call; });
+  const double T = static_cast<double>(mat.flows.back().t) / f;
+  const int n = std::clamp(static_cast<int>(std::ceil(24.0 * T)), 24, std::max(24, max_steps));
+  const double dt = T / n;
+  const double s = static_cast<double>(sigma) * std::sqrt(dt);  // per-step shock (rate units)
+  for (Event& e : ev) e.step = std::clamp(static_cast<int>(std::ceil(e.t / dt)) - 1, 0, n - 1);  // t in (k dt, (k+1) dt]
+
+  // Node (k,j): short rate r = theta_k + x_kj, x_kj = s*(2j - k). Discount over a sub-step h:
+  // exp(-r h) = exp(-theta_k h + s k h) * exp(-2 s h)^j  (one exp pair per step, then products).
+  std::vector<double> theta(static_cast<size_t>(n));
+  auto sub_discount_sum = [&](const std::vector<double>& q, int k, double h) {  // sum_j Q(k,j) exp(-r h)
+    double g = std::exp(-theta[static_cast<size_t>(k)] * h + s * k * h), sum = 0.0;
+    const double ratio = std::exp(-2.0 * s * h);
+    for (int j = 0; j <= k; ++j, g *= ratio) sum += q[static_cast<size_t>(j)] * g;
+    return sum;
+  };
+  // Forward induction on Arrow-Debreu prices Q(k,j): theta_k in closed form so that
+  // sum_j Q(k,j) exp(-r dt) = P((k+1) dt). Each off-grid event also gets lambda = P(t) / E[D(t)],
+  // so every cash flow (and every fixed call strategy) is repriced exactly, not just grid points.
+  std::vector<double> q(static_cast<size_t>(n) + 2, 0.0), qn(static_cast<size_t>(n) + 2, 0.0);
+  q[0] = 1.0;
+  const double u = std::exp(-2.0 * s * dt);
+  size_t fwd = ev.size();  // events ascending in time = reverse order
+  for (int i = 0; i < n; ++i) {
+    double e = std::exp(s * i * dt);  // exp(-x_i0 dt)
+    double sum = 0.0;
+    for (int j = 0; j <= i; ++j, e *= u) sum += q[static_cast<size_t>(j)] * e;
+    const double p_next = std::exp(-rho * (i + 1) * dt);
+    theta[static_cast<size_t>(i)] = std::log(sum / p_next) / dt;
+    while (fwd > 0 && ev[fwd - 1].step == i) {
+      Event& x = ev[--fwd];
+      x.lambda = std::exp(-rho * x.t) / sub_discount_sum(q, i, x.t - i * dt);
+    }
+    const double scale = p_next / sum;  // exp(-theta_i dt)
+    std::fill(qn.begin(), qn.begin() + i + 2, 0.0);
+    e = std::exp(s * i * dt);
+    for (int j = 0; j <= i; ++j, e *= u) {
+      const double half = 0.5 * q[static_cast<size_t>(j)] * scale * e;
+      qn[static_cast<size_t>(j)] += half;
+      qn[static_cast<size_t>(j) + 1] += half;
+    }
+    q.swap(qn);
+  }
+
+  // Backward induction, straight (vs) and callable (vc) together, all values expressed at k*dt:
+  // W = exp(-r dt) E[V_{k+1}], then events latest-first: flow W += a*D(t); call W = min(W, K*D(t)).
+  std::vector<double> vs(static_cast<size_t>(n) + 2, 0.0), vc(static_cast<size_t>(n) + 2, 0.0);
+  size_t e_idx = 0;
+  for (int k = n - 1; k >= 0; --k) {
+    const double scale = std::exp(-theta[static_cast<size_t>(k)] * dt);
+    double e = scale * std::exp(s * k * dt);
+    for (int j = 0; j <= k; ++j, e *= u) {
+      vs[static_cast<size_t>(j)] = e * 0.5 * (vs[static_cast<size_t>(j)] + vs[static_cast<size_t>(j) + 1]);
+      vc[static_cast<size_t>(j)] = e * 0.5 * (vc[static_cast<size_t>(j)] + vc[static_cast<size_t>(j) + 1]);
+    }
+    for (; e_idx < ev.size() && ev[e_idx].step == k; ++e_idx) {
+      const Event& x = ev[e_idx];
+      const double h = x.t - k * dt;
+      double g = x.lambda * std::exp(-theta[static_cast<size_t>(k)] * h + s * k * h);
+      const double ratio = std::exp(-2.0 * s * h);
+      for (int j = 0; j <= k; ++j, g *= ratio) {
+        const double pv = x.amount * g;
+        if (x.call) {
+          vc[static_cast<size_t>(j)] = std::min(vc[static_cast<size_t>(j)], pv);
+        } else {
+          vs[static_cast<size_t>(j)] += pv;
+          vc[static_cast<size_t>(j)] += pv;
+        }
+      }
+    }
+  }
+  CallTreeResult r;
+  r.steps = n;
+  r.straight = vs[0];
+  r.callable = vc[0];
+  r.option = std::max(0.0L, r.straight - r.callable);
   return r;
 }
 

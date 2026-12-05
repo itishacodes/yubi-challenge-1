@@ -1,4 +1,5 @@
 #include <cmath>
+#include <cstdio>
 
 #include "engine.hpp"
 #include "pricer.hpp"
@@ -238,6 +239,113 @@ TEST(yield_to_worst_premium_and_discount_bonds) {
   r.spec.calls = {CallOption{d("2024-06-15"), D("100")}};
   v = value_bond(r, cs);
   CHECK(v.live_calls == 0);
+}
+
+namespace {
+struct Callable {
+  BondSpec spec;
+  PricingContext mat;
+  std::vector<PricingContext> ladders;
+  std::vector<CallOption> calls;
+};
+Callable premium_callable(const char* cpn) {
+  Callable c;
+  c.spec = bond("2020-06-15", "2035-06-15", "2025-06-16", cpn, Frequency::SemiAnnual, DayCount::Thirty360US);
+  c.calls = {CallOption{d("2027-06-15"), D("101")}, CallOption{d("2028-09-15"), D("100.5")}, CallOption{d("2030-06-15"), D("100")}};
+  c.mat = prepare(c.spec);
+  for (const CallOption& o : c.calls) c.ladders.push_back(prepare_to_call(c.spec, o));
+  return c;
+}
+}  // namespace
+
+TEST(call_tree_without_calls_reprices_the_straight_bond) {
+  const PricingContext ctx = prepare(bond("2021-03-10", "2041-03-10", "2025-07-01", "0.065", Frequency::SemiAnnual, DayCount::ActActICMA));
+  for (long double y : {-0.01L, 0.0L, 0.03L, 0.075L, 0.20L}) {
+    const CallTreeResult t0 = call_option_tree(ctx, {}, {}, y, 0.0L);
+    CHECK_NEAR(t0.straight, price_derivs(ctx, y).price, 1e-9L);  // zero vol: exact flat-forward lattice
+    CHECK(t0.option == 0.0L);
+    const CallTreeResult t1 = call_option_tree(ctx, {}, {}, y, 0.01L);
+    CHECK(t1.option == 0.0L);                                    // no call -> no option
+    CHECK_NEAR(t1.straight, price_derivs(ctx, y).price, 1e-9L);  // every flow repriced exactly (lambda)
+  }
+}
+
+TEST(call_tree_zero_vol_equals_price_to_worst) {
+  for (const char* cpn : {"0.03", "0.05", "0.08", "0.12"}) {
+    const Callable c = premium_callable(cpn);
+    long double ptw = price_derivs(c.mat, 0.05L).price;
+    for (const PricingContext& l : c.ladders) ptw = std::min(ptw, price_derivs(l, 0.05L).price);
+    const CallTreeResult t = call_option_tree(c.mat, c.ladders, c.calls, 0.05L, 0.0L);
+    CHECK_NEAR(t.callable, ptw, 1e-9L);  // deterministic rates: optimal stopping = best fixed call date
+  }
+}
+
+TEST(call_option_value_positive_bounded_and_increasing_in_vol) {
+  const Callable c = premium_callable("0.08");
+  long double ptw = price_derivs(c.mat, 0.05L).price;
+  for (const PricingContext& l : c.ladders) ptw = std::min(ptw, price_derivs(l, 0.05L).price);
+  long double prev = -1;
+  for (long double vol : {0.0025L, 0.005L, 0.01L, 0.02L, 0.04L}) {
+    const CallTreeResult t = call_option_tree(c.mat, c.ladders, c.calls, 0.05L, vol);
+    CHECK(t.option > 0.0L);
+    CHECK(t.option > prev);                 // more rate volatility -> more valuable call
+    CHECK(t.callable <= ptw + 1e-9L);       // optimal exercise is worth at least the best fixed date
+    CHECK(t.callable <= t.straight);
+    CHECK(t.callable <= 101.0L + 4.0L + 1e-9L + 100.0L);  // sanity: bounded
+    prev = t.option;
+  }
+  // Deep discount bond: the call is far out of the money -> option close to zero.
+  const Callable cheap = premium_callable("0.01");
+  const long double cheap_opt = call_option_tree(cheap.mat, cheap.ladders, cheap.calls, 0.05L, 0.01L).option;
+  std::printf("    option(8%%) = %.6Lf  option(1%%) = %.6Lf per 100\n", call_option_tree(c.mat, c.ladders, c.calls, 0.05L, 0.01L).option, cheap_opt);
+  CHECK(cheap_opt >= 0.0L);
+  CHECK(cheap_opt < 0.5L);
+  CHECK_THROWS(call_option_tree(c.mat, c.ladders, c.calls, 0.05L, -0.01L));
+}
+
+TEST(value_bond_reports_lattice_call_option) {
+  CurveSet cs;
+  cs["FLAT"] = YieldCurve{"FLAT", {{1.0L, 0.05L}}};
+  BondRecord r;
+  r.curve_id = "FLAT";
+  const Callable c = premium_callable("0.08");
+  r.spec = c.spec;
+  r.spec.calls = c.calls;
+  ValuationResult v = value_bond(r, cs);
+  REQUIRE(v.ok);
+  CHECK(v.call_option > Decimal128{});
+  CHECK(v.callable_tree.to_ld() <= v.dirty.to_ld() + 1e-9L);
+  CHECK(v.tree_steps >= 24);
+  r.rate_vol_bps = 300;
+  const ValuationResult hi = value_bond(r, cs);
+  CHECK(hi.call_option > v.call_option);
+  r.spec.calls.clear();
+  v = value_bond(r, cs);
+  CHECK(v.call_option == Decimal128{});
+  CHECK(v.tree_steps == 0);
+}
+
+TEST(holiday_file_coverage_warning) {
+  CurveSet cs;
+  cs["FLAT"] = YieldCurve{"FLAT", {{1.0L, 0.07L}}};
+  BondRecord r;
+  r.curve_id = "FLAT";
+  r.spec = bond("2024-04-08", "2031-04-08", "2025-06-16", "0.0725", Frequency::SemiAnnual, DayCount::Thirty360US);
+  r.spec.calendar = Calendar::IN;
+  r.spec.roll = Roll::Following;
+  clear_custom_holidays();
+  CHECK(value_bond(r, cs).holiday_coverage_year == 0);  // no file loaded: nothing to warn about
+  add_holiday(Calendar::IN, d("2026-11-10"));
+  CHECK(value_bond(r, cs).holiday_coverage_year == 2026);  // pays until 2031, list ends 2026
+  r.spec.roll = Roll::Unadjusted;
+  CHECK(value_bond(r, cs).holiday_coverage_year == 0);  // unadjusted dates never roll
+  r.spec.roll = Roll::Following;
+  r.spec.maturity = d("2026-10-08");
+  CHECK(value_bond(r, cs).holiday_coverage_year == 0);  // fully inside the covered years
+  r.spec.calendar = Calendar::US;
+  r.spec.maturity = d("2031-04-08");
+  CHECK(value_bond(r, cs).holiday_coverage_year == 0);  // US list empty: rule-based calendar is complete
+  clear_custom_holidays();
 }
 
 TF_MAIN("pricer")

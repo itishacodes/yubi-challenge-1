@@ -138,6 +138,21 @@ int main(int argc, char** argv) {
     if (opt.table) print_table(std::cout, results, bonds);
     std::cout.flush();
 
+    {  // exchange holiday file coverage: warn (never fail) when rolled payments run past its last year
+      std::vector<std::string> ids;
+      int year = 0;
+      for (const auto& r : results) {
+        if (r.holiday_coverage_year > 0) { ids.push_back(r.id); year = r.holiday_coverage_year; }
+      }
+      if (!ids.empty()) {
+        std::printf("\n[warn] %zu bonds roll payment dates after %d, the last year in the exchange holiday file;\n"
+                    "       later festival holidays are unknown, so those rolls use rule-based holidays only:\n       ",
+                    ids.size(), year);
+        for (size_t i = 0; i < ids.size() && i < 8; ++i) std::printf("%s%s", i ? ", " : "", ids[i].c_str());
+        std::printf("%s\n", ids.size() > 8 ? ", ..." : "");
+      }
+    }
+
     std::filesystem::create_directories(opt.out_dir);
     write_json(opt.out_dir + "/valuations.json", results);
     write_csv(opt.out_dir + "/valuations.csv", results);
@@ -154,6 +169,7 @@ int main(int argc, char** argv) {
       std::printf("  Strict price-yield monotonicity        : %s (%zu failures)\n", rep.monotonic_fail ? "FAIL" : "PASS", rep.monotonic_fail);
       std::printf("  Demand elasticity law + FD (<=1e-6)    : %s (%zu failures)\n", rep.elasticity_fail ? "FAIL" : "PASS", rep.elasticity_fail);
       std::printf("  Yield-to-worst <= yield-to-maturity    : %s (%zu callable bonds)\n", rep.ytw_fail ? "FAIL" : "PASS", rep.callable);
+      std::printf("  Call option >= 0, lattice <= PTW       : %s (%zu failures)\n", rep.tree_fail ? "FAIL" : "PASS", rep.tree_fail);
       std::printf("  No NaN / Inf / overflow                : %s (%zu failures)\n", rep.nonfinite_fail ? "FAIL" : "PASS", rep.nonfinite_fail);
       std::printf("  Valuation errors                       : %zu\n", rep.valuation_errors);
       std::printf("  Bitwise determinism (alt thread count) : %s\n", rep.deterministic ? "PASS" : "FAIL");

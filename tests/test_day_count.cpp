@@ -258,7 +258,10 @@ TEST(exchange_holiday_file_adds_moving_festivals) {
   add_holiday(Calendar::US, d("2025-01-09"));  // ad-hoc closure (National Day of Mourning)
   CHECK(is_holiday(d("2025-01-09"), Calendar::US));
   CHECK_THROWS(load_holiday_file("data/does_not_exist.csv"));
+  CHECK(holiday_file_last_year(Calendar::IN) == 2026);
+  CHECK(holiday_file_last_year(Calendar::EU) == 0);
   clear_custom_holidays();
+  CHECK(holiday_file_last_year(Calendar::IN) == 0);
   CHECK(!is_holiday(d("2026-03-03"), Calendar::IN));
 }
 

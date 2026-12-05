@@ -31,6 +31,7 @@ struct BondRecord {
   DemandModel demand_model = DemandModel::SemiElasticYield;
   long double demand_param = 0;
   long double base_demand = 0;
+  long double rate_vol_bps = 100;  // normal short-rate volatility for the call-option lattice (bp/yr)
 };
 
 struct ValuationResult {
@@ -44,7 +45,11 @@ struct ValuationResult {
   std::string workout_date;  // redemption date of the worst scenario
   Decimal128 workout_price;  // redemption price of the worst scenario (per 100)
   int live_calls = 0;
-  bool ytm_capped = false;  // maturity yield beyond +500% (only possible when a call is the workout)
+  bool ytm_capped = false;
+  Decimal128 call_option;    // issuer call option value on the Ho-Lee lattice (per 100; 0 for bullets)
+  Decimal128 callable_tree;  // option-adjusted callable dirty price = straight dirty - call_option
+  int tree_steps = 0;
+  int holiday_coverage_year = 0;  // >0: a rolled payment falls after this last year of the exchange holiday file  // maturity yield beyond +500% (only possible when a call is the workout)
   Decimal128 clean;        // per 100
   Decimal128 dirty;        // per 100
   Decimal128 accrued;      // per 100
@@ -83,10 +88,11 @@ uint64_t fingerprint(const std::vector<ValuationResult>& results);
 
 struct InvariantReport {
   size_t bonds = 0, identity_fail = 0, roundtrip_fail = 0, monotonic_fail = 0,
-         elasticity_fail = 0, nonfinite_fail = 0, valuation_errors = 0, ytw_fail = 0, callable = 0;
+         elasticity_fail = 0, nonfinite_fail = 0, valuation_errors = 0, ytw_fail = 0, tree_fail = 0, callable = 0,
+         holiday_warnings = 0;
   bool deterministic = true;
   bool passed() const {
-    return identity_fail + roundtrip_fail + monotonic_fail + elasticity_fail + nonfinite_fail + ytw_fail +
+    return identity_fail + roundtrip_fail + monotonic_fail + elasticity_fail + nonfinite_fail + ytw_fail + tree_fail +
                valuation_errors == 0 && deterministic;
   }
 };

@@ -193,6 +193,8 @@ std::vector<BondRecord> load_bonds_csv(const std::string& path) {
       if (!t.get(r, "market_clean_price").empty()) b.market_clean = Decimal128::parse(t.get(r, "market_clean_price"));
       b.demand_model = parse_demand_model(t.get(r, "demand_model"));
       if (!t.get(r, "demand_param").empty()) b.demand_param = to_ld(t.get(r, "demand_param"), "demand_param");
+      if (!t.get(r, "rate_vol_bps").empty()) b.rate_vol_bps = to_ld(t.get(r, "rate_vol_bps"), "rate_vol_bps");
+      if (b.rate_vol_bps < 0) throw std::invalid_argument("rate_vol_bps must be >= 0");
       b.base_demand = t.get(r, "base_demand").empty() ? s.face.to_ld() : to_ld(t.get(r, "base_demand"), "base_demand");
       out.push_back(std::move(b));
     } catch (const std::exception& e) {
@@ -299,6 +301,23 @@ ValuationResult value_bond(const BondRecord& bond, const CurveSet& curves) {
     r.drev_p10 = checked(dm.shocks[2].revenue_change, "drev");
     r.drev_p50 = checked(dm.shocks[3].revenue_change, "drev");
     r.next_pay_date = ctx.flows.front().pay_date.to_string();
+    // Issuer call option on a short-rate lattice (flat curve at the pricing yield: curve + spread,
+    // or the implied YTM for market-quoted bonds). Bullets carry no option.
+    if (r.live_calls > 0) {
+      const std::vector<PricingContext> ladders(scen.begin() + 1, scen.end());
+      const std::vector<CallOption> terms(scen_call.begin() + 1, scen_call.end());
+      const long double y_tree = bond.market_clean ? (r.ytm_capped ? ytw : ytm) : y_model;
+      const CallTreeResult tr = call_option_tree(ctx, ladders, terms, y_tree, bond.rate_vol_bps * 1e-4L);
+      r.call_option = checked(tr.option, "call option");
+      r.callable_tree = checked(price_derivs(ctx, y_tree).price - tr.option, "callable tree price");
+      r.tree_steps = tr.steps;
+    } else {
+      r.callable_tree = checked(price_derivs(ctx, bond.market_clean ? ytm : y_model).price, "straight price");  // no option
+    }
+    if (spec.roll != Roll::Unadjusted) {
+      const int covered = holiday_file_last_year(spec.calendar);
+      if (covered > 0 && ctx.flows.back().pay_date.year() > covered) r.holiday_coverage_year = covered;
+    }
     r.solver_iterations = iterations;
     r.cashflows = static_cast<int>(wctx.flows.size());
     r.ok = true;
@@ -431,7 +450,8 @@ uint64_t fingerprint(const std::vector<ValuationResult>& results) {
     const Decimal128* fields[] = {&r.input_yield, &r.ytm, &r.ytw, &r.workout_price, &r.clean, &r.dirty, &r.accrued, &r.accrued_position,
                                   &r.macaulay, &r.modified, &r.convexity, &r.dv01, &r.elasticity, &r.elasticity_fd,
                                   &r.demand_qty, &r.revenue, &r.dq_m50, &r.dq_m10, &r.dq_p10, &r.dq_p50,
-                                  &r.drev_m50, &r.drev_m10, &r.drev_p10, &r.drev_p50};
+                                  &r.drev_m50, &r.drev_m10, &r.drev_p10, &r.drev_p50,
+                                  &r.call_option, &r.callable_tree};
     for (const Decimal128* f : fields) {
       const i128 raw = f->raw();
       fnv_mix(h, &raw, sizeof raw);
@@ -456,6 +476,14 @@ InvariantReport verify_invariants(const std::vector<BondRecord>& bonds, const st
     if ((r.dirty - (r.clean + r.accrued)).abs() > identity_tol) ++rep.identity_fail;
     if (r.live_calls > 0) ++rep.callable;
     if (r.ytw > r.ytm) ++rep.ytw_fail;  // yield-to-worst can never exceed yield-to-maturity
+    if (r.holiday_coverage_year > 0) ++rep.holiday_warnings;
+    // Lattice: option >= 0, and the issuer's optimal (stochastic) exercise is never worth less to it
+    // than the best fixed call date, so callable_tree <= price-to-worst (double-precision lattice: 1e-9 relative).
+    if (r.call_option < Decimal128{} ||
+        (!r.from_market_price && r.live_calls > 0 &&
+         r.callable_tree.to_ld() > r.dirty.to_ld() + 1e-9L * std::max(100.0L, r.dirty.to_ld()))) {
+      ++rep.tree_fail;
+    }
 
     const PricingContext ctx = prepare(bonds[i].spec);
     const long double y = r.ytm.to_ld();
@@ -575,6 +603,7 @@ tr:nth-child(even) td { background: #fafafa; } .pass { color: #0a7d32; font-weig
     row("Strict price-yield monotonicity", "P(y-1bp) &gt; P(y) &gt; P(y+1bp)", inv->monotonic_fail);
     row("Demand law &epsilon; &le; 0 and analytic = finite difference", "&le; 1e-6 (relative)", inv->elasticity_fail);
     row("Yield-to-worst &le; yield-to-maturity", "exact", inv->ytw_fail);
+    row("Call option &ge; 0 and lattice callable price &le; price-to-worst", "&le; 1e-9 relative", inv->tree_fail);
     row("No NaN / Inf / overflow", "none", inv->nonfinite_fail);
     row("Valuation errors", "none", inv->valuation_errors);
     out << "<tr><td class=\"l\">Bitwise determinism (alternate thread count)</td><td class=\"l\">identical FNV-1a</td><td>-</td><td class=\""
@@ -596,25 +625,45 @@ tr:nth-child(even) td { background: #fafafa; } .pass { color: #0a7d32; font-weig
 
   out << "<h2>Valuations</h2>\n<table class=\"valuation\"><tr><th class=\"l\">Bond</th><th class=\"l\">Issuer</th><th class=\"l\">Conv.</th>"
          "<th class=\"l\">Freq</th><th class=\"l\">Cal</th><th>Src</th><th>Clean</th><th>Dirty</th><th>Accrued</th><th>YTM %</th><th>YTW %</th>"
-         "<th class=\"l\">Workout</th><th>Mod dur</th><th>Convexity</th><th>DV01 (pos)</th><th>&epsilon;<sub>d</sub></th><th>&Delta;Q +10bp %</th></tr>\n";
+         "<th class=\"l\">Workout</th><th>Call opt.</th><th>Mod dur</th><th>Convexity</th><th>DV01 (pos)</th><th>&epsilon;<sub>d</sub></th><th>&Delta;Q +10bp %</th></tr>\n";
   for (size_t i = 0; i < results.size(); ++i) {
     const ValuationResult& r = results[i];
     const BondSpec& s = bonds[i].spec;
     out << "<tr><td class=\"l\">" << html_escape(r.id) << "</td><td class=\"l\">" << html_escape(bonds[i].issuer) << "</td><td class=\"l\">"
         << to_string(s.day_count) << "</td><td class=\"l\">" << to_string(s.frequency) << "</td><td class=\"l\">" << to_string(s.calendar) << "</td>";
     if (!r.ok) {
-      out << "<td colspan=\"12\" class=\"l fail\">" << html_escape(r.error) << "</td></tr>\n";
+      out << "<td colspan=\"13\" class=\"l fail\">" << html_escape(r.error) << "</td></tr>\n";
       continue;
     }
     out << "<td>" << (r.from_market_price ? "MKT" : "CRV") << "</td><td>" << r.clean.to_string(6) << "</td><td>" << r.dirty.to_string(6)
         << "</td><td>" << r.accrued.to_string(6) << "</td><td>" << r.ytm.mul_div(100, 1).to_string(4) << "</td><td>"
         << r.ytw.mul_div(100, 1).to_string(4) << "</td><td class=\"l\">" << r.workout_date
-        << (r.workout_date != s.maturity.to_string() ? " (call)" : "") << "</td><td>" << r.modified.to_string(4) << "</td><td>" << r.convexity.to_string(2)
+        << (r.workout_date != s.maturity.to_string() ? " (call)" : "") << (r.holiday_coverage_year > 0 ? " &#9888;" : "")
+        << "</td><td>" << (r.live_calls > 0 ? r.call_option.to_string(4) : std::string("-")) << "</td><td>" << r.modified.to_string(4) << "</td><td>" << r.convexity.to_string(2)
         << "</td><td>" << r.dv01.to_string(2) << "</td><td>" << r.elasticity.to_string(4) << "</td><td>"
         << r.dq_p10.mul_div(100, 1).to_string(4) << "</td></tr>\n";
   }
-  out << "</table>\n<p class=\"small\">CRV = priced from interpolated curve + spread (price-to-worst for callables); MKT = yields implied from the quoted clean price. "
+  out << "</table>\n";
+  {  // holiday-file coverage warnings
+    std::vector<std::string> warn;
+    int year = 0;
+    for (size_t i = 0; i < results.size(); ++i) {
+      if (results[i].holiday_coverage_year > 0) {
+        warn.push_back(html_escape(results[i].id) + " (" + to_string(bonds[i].spec.calendar) + ", to " + bonds[i].spec.maturity.to_string() + ")");
+        year = results[i].holiday_coverage_year;
+      }
+    }
+    if (!warn.empty()) {
+      out << "<h2>Holiday-file coverage warnings (" << warn.size() << " bonds)</h2>\n<p class=\"small\">&#9888; These bonds roll payment dates past "
+          << year << ", the last year in the exchange holiday file. Moving festivals after that are unknown, so later rolls use the rule-based "
+             "holidays only. Add the next exchange circular to <code>data/holidays.csv</code> when it is published.</p><p class=\"small\">";
+      for (size_t i = 0; i < warn.size(); ++i) out << (i ? ", " : "") << warn[i];
+      out << "</p>\n";
+    }
+  }
+  out << "<p class=\"small\">CRV = priced from interpolated curve + spread (price-to-worst for callables); MKT = yields implied from the quoted clean price. "
          "YTW = minimum yield over maturity and every live call; risk and demand analytics use the workout scenario. "
+         "Call opt. = issuer call option on a Ho-Lee binomial lattice (normal rate vol, default 100 bp/yr). "
          "DV01 is per position face. Generated by bond_engine.</p>\n</body></html>\n";
 }
 
@@ -634,6 +683,9 @@ void write_json(const std::string& path, const std::vector<ValuationResult>& res
           << ", \"ytw\": " << r.ytw.to_string() << ", \"workout_date\": \"" << r.workout_date
           << "\", \"workout_price\": " << r.workout_price.to_string(6) << ", \"live_calls\": " << r.live_calls
           << ", \"ytm_capped\": " << (r.ytm_capped ? "true" : "false")
+          << ", \"call_option_value\": " << r.call_option.to_string(8) << ", \"callable_price_tree\": " << r.callable_tree.to_string(8)
+          << ", \"tree_steps\": " << r.tree_steps << ", \"holiday_file_covers_through\": "
+          << (r.holiday_coverage_year > 0 ? std::to_string(r.holiday_coverage_year) : std::string("null"))
           << ", \"clean_price\": " << r.clean.to_string() << ", \"dirty_price\": " << r.dirty.to_string()
           << ", \"accrued_interest\": " << r.accrued.to_string()
           << ", \"accrued_position\": " << r.accrued_position.to_string(6)
@@ -658,14 +710,15 @@ void write_csv(const std::string& path, const std::vector<ValuationResult>& resu
   std::ofstream out(path);
   if (!out) throw std::runtime_error("cannot write " + path);
   out << "bond_id,ok,source,ytm,ytw,workout_date,clean_price,dirty_price,accrued_interest,macaulay_duration,modified_duration,"
-         "convexity,dv01_position,elasticity,dq_minus50bp,dq_minus10bp,dq_plus10bp,dq_plus50bp,error\n";
+         "convexity,dv01_position,elasticity,dq_minus50bp,dq_minus10bp,dq_plus10bp,dq_plus50bp,call_option_value,holiday_file_covers_through,error\n";
   for (const ValuationResult& r : results) {
     out << r.id << ',' << (r.ok ? "1" : "0") << ',' << (r.from_market_price ? "market" : "curve") << ','
         << r.ytm.to_string() << ',' << r.ytw.to_string() << ',' << r.workout_date << ',' << r.clean.to_string() << ',' << r.dirty.to_string() << ','
         << r.accrued.to_string() << ',' << r.macaulay.to_string(10) << ',' << r.modified.to_string(10) << ','
         << r.convexity.to_string(10) << ',' << r.dv01.to_string(6) << ',' << r.elasticity.to_string(10) << ','
         << r.dq_m50.to_string(10) << ',' << r.dq_m10.to_string(10) << ',' << r.dq_p10.to_string(10) << ','
-        << r.dq_p50.to_string(10) << ',' << r.error << '\n';
+        << r.dq_p50.to_string(10) << ',' << r.call_option.to_string(8) << ','
+        << (r.holiday_coverage_year > 0 ? std::to_string(r.holiday_coverage_year) : std::string()) << ',' << r.error << '\n';
   }
 }
 

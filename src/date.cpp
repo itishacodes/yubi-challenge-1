@@ -194,6 +194,11 @@ void clear_custom_holidays() {
 
 size_t custom_holiday_count(Calendar cal) { return custom_holidays()[static_cast<size_t>(cal)].size(); }
 
+int holiday_file_last_year(Calendar cal) {
+  const auto& v = custom_holidays()[static_cast<size_t>(cal)];
+  return v.empty() ? 0 : Date(v.back()).year();
+}
+
 size_t load_holiday_file(const std::string& path) {
   std::ifstream in(path);
   if (!in) throw std::runtime_error("cannot open holiday file " + path);

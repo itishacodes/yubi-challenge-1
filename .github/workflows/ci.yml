@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches-ignore: [ci-report]  # the report branch below is written by this workflow
   pull_request:
 
 jobs:
@@ -9,6 +10,8 @@ jobs:
     name: make run (build + ctest + valuation + 100k benchmark)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: write  # publish output/report.html to the ci-report branch (main only)
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain and CPU
@@ -17,10 +20,46 @@ jobs:
         run: time make run
       - name: Thread-scaling benchmark (1 thread vs all cores)
         run: ./build/bond_engine --no-table --no-verify --bench 100000 --bench-scaling --out-dir /tmp/scaling
-      - uses: actions/upload-artifact@v4
+      - name: Upload valuations (JSON, CSV)
+        uses: actions/upload-artifact@v4
         with:
           name: valuations
-          path: output/
+          path: |
+            output/valuations.json
+            output/valuations.csv
+      - name: Upload printable report
+        id: report
+        uses: actions/upload-artifact@v4
+        with:
+          name: report
+          path: output/report.html
+      - name: Publish report to the ci-report branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -e
+          dir=$(mktemp -d)
+          cp output/report.html "$dir/report.html"
+          cd "$dir"
+          cat > README.md <<EOF
+          # Latest CI valuation report
+          Built by run [#${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) from commit ${GITHUB_SHA}.
+          Open it rendered: https://raw.githack.com/${GITHUB_REPOSITORY}/ci-report/report.html
+          EOF
+          git init -q -b ci-report
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add report.html README.md
+          git commit -q -m "CI report: run ${GITHUB_RUN_NUMBER}, commit ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" ci-report
+      - name: Job summary with report links
+        if: always()
+        run: |
+          {
+            echo "### Valuation report"
+            echo "- This run's report (download, zip): ${{ steps.report.outputs.artifact-url }}"
+            echo "- Latest report on main (rendered): https://raw.githack.com/${GITHUB_REPOSITORY}/ci-report/report.html"
+            echo "- Latest report on main (download, no login): https://github.com/${GITHUB_REPOSITORY}/archive/refs/heads/ci-report.zip"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   docker:
     name: docker build + docker run
