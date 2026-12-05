@@ -7,7 +7,7 @@
 | **Candidate** | Itisha Maheshwari |
 | **Institution & Roll** | VIT Bhopal University \| 23BCE10851 |
 | **Repository** | https://github.com/itishacodes/yubi-challenge-1 |
-| **Target commit** | `8695a22a25db46fb74bff5a366d899c79dc71a61` (code freeze; the only later commit writes this hash into the docs) |
+| **Target commit** | `3a8b26873440129830a420cf6a8acf955da746c1` (code freeze, CI green; the only later commit updates docs) |
 
 A self-contained, dependency-free **C++20** engine that values fixed-rate, zero-coupon and
 **callable** bonds on exact `__int128` fixed-point arithmetic, solves yield-to-maturity and
@@ -125,23 +125,27 @@ future cash-flow ladder with exponents `t_i` (actual-day period fractions) and h
 ## Sample output (real run, `make run`)
 
 ```text
-BOND             DAYCOUNT     FREQ        SRC        CLEAN        DIRTY    ACCRUED       YTM%   MODDUR    CONVEX      DV01(pos)     ELAST  dQ+10bp%  IT
-GSEC-2034        30_360_US    SEMIANNUAL  CRV   100.683150   102.024261   1.341111   6.992243   6.3975    52.037         652.70   -2.8136    1.8163   4
-UST-30Y          ACT_ACT_ICMA SEMIANNUAL  MKT    98.750000    99.163043   0.413043   4.829162  15.7284   362.113           1.56   -1.5000    2.3785   5
-BUND-1Y-NEGY     ACT_ACT_ICMA ANNUAL      CRV   100.522075   100.522075   0.000000  -0.522218   0.9997     2.004           0.10  -20.0052    2.0201   4
-DISTRESS-2028    ACT_365F     SEMIANNUAL  MKT    62.500000    64.078082   1.578082  41.171009   1.8173     4.675         116.45   -4.5000    0.8208   7
-
-[verify] ... OVERALL : PASS
-[bench] 100000 synthetic bonds
-  threads     wall(s)    p50(us)    p95(us)    p99(us)    max(us)      bonds/sec  errors
-  1            15.562     113.16     333.64     789.42  419231.72           6426       0
+BOND             DAYCOUNT     FREQ        SRC        CLEAN        DIRTY    ACCRUED       YTM%       YTW%   MODDUR    CONVEX      DV01(pos)     ELAST  dQ+10bp%  IT
+GSEC-2034        30_360_US    SEMIANNUAL  CRV   100.683150   102.024261   1.341111   6.992243   6.992243   6.3975    52.037         652.70   -2.8136    1.8163   4
+UST-30Y          ACT_ACT_ICMA SEMIANNUAL  MKT    98.750000    99.163043   0.413043   4.829162   4.829162  15.7284   362.113           1.56   -1.5000    2.3785   5
+USCORP-HY-2029   30_360_US    SEMIANNUAL  CRV   101.926867   104.223742   2.296875   7.265486   7.071211   2.3590     7.101           0.25  -13.9891    3.3551  17
+BUND-1Y-NEGY     ACT_ACT_ICMA ANNUAL      CRV   100.522075   100.522075   0.000000  -0.522218  -0.522218   0.9997     2.004           0.10  -20.0052    2.0201   4
+...
+[verify] ... Yield-to-worst <= yield-to-maturity : PASS (8 callable bonds) ... OVERALL : PASS
 ```
 
-Benchmark environment: AArch64 Neoverse-N3 container, **cgroup quota = 1 vCPU** (16 visible cores),
-GCC 12.2, `-O3`. On AArch64 `long double` is software IEEE binary128, which dominates latency;
-on x86-64 (80-bit x87 `long double`) and multi-core hosts expect substantially lower latency and
-near-linear thread scaling. Full pipeline (`make clean && make run`) measured at ≈46 s wall on this
-1-vCPU box (compile ≈13 s, tests ≈17 s, valuation + verify + benchmark ≈16 s) — well under the 3-minute limit.
+## Benchmarks (measured; 100,000 seeded synthetic bonds, full pipeline per bond)
+
+| Environment | Threads | p50 | p95 | p99 | Throughput | `make run` wall |
+|---|---|---|---|---|---|---|
+| GitHub Actions x86-64, AMD EPYC 9V74, 4 vCPU (2 cores × SMT), GCC 13.3 | 1 | 17.54 µs | 55.05 µs | 108.41 µs | 43,046 bonds/s | — |
+| same | 4 | 24.74 µs | 82.48 µs | 172.28 µs | 116,756 bonds/s | **20.4 s** |
+| Sandbox AArch64 Neoverse-N3, cgroup quota 1 vCPU, GCC 12.2 | 1 | 123.26 µs | 392.71 µs | 835.15 µs | 6,118 bonds/s | 50.0 s |
+
+On x86-64, 4 threads give 2.7× the single-thread throughput. Per-bond latency rises under SMT
+because two hyper-threads share each core. AArch64 is slower because `long double` there is software
+IEEE binary128, while x86-64 uses hardware 80-bit x87. CI reproduces the x86 numbers on every push
+(step *Thread-scaling benchmark*).
 
 ## Outputs
 
@@ -165,5 +169,5 @@ data/     sample_bonds.csv (50 bonds, 8 callable) · yield_curves.csv (GSEC_INR,
 1. `make clean && make run` → all tests pass, `OVERALL : PASS`.
 2. CI badge green (runs `make run` and `docker build && docker run` on x86-64).
 3. `wc -w SUBMISSION.md` ≤ 800.
-4. Target commit is `8695a22a25db46fb74bff5a366d899c79dc71a61`: all code, tests and data. The next commit only writes
+4. Target commit is `3a8b26873440129830a420cf6a8acf955da746c1`: all code, tests and data. The next commit only writes
    this hash into README.md and SUBMISSION.md, so submitting either SHA evaluates identical code.
