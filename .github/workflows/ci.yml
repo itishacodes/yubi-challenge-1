@@ -11,10 +11,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Toolchain versions
-        run: g++ --version && cmake --version && nproc
+      - name: Toolchain and CPU
+        run: g++ --version && cmake --version && nproc && lscpu | grep -E "Model name|^CPU\(s\)|Thread|Core"
       - name: make run
-        run: make run
+        run: time make run
+      - name: Thread-scaling benchmark (1 thread vs all cores)
+        run: ./build/bond_engine --no-table --no-verify --bench 100000 --bench-scaling --out-dir /tmp/scaling
       - uses: actions/upload-artifact@v4
         with:
           name: valuations
